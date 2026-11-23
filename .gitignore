@@ -31,3 +31,7 @@ Run-Backups_Internal*
 # ── Environment files with secrets ──────────────────────────────────────
 .env
 *.env
+
+# ── Miscellaneous ──────────────────────────────────────
+prod_backup_prog.zip
+logs/
