@@ -4,7 +4,7 @@ REM  Run-Backups.cmd - Launcher for the PowerShell backup orchestrator.
 REM
 REM  This is a thin wrapper so you can run the backup from Task Scheduler,
 REM  a shortcut, or by double-clicking.  All configuration lives in the
-REM  PowerShell script (Run-Backups.ps1).
+REM  config file (backup-config.psd1).
 REM
 REM  -Headless suppresses all console output (recommended for Task Scheduler).
 REM  Remove it to see verbose output when running interactively.

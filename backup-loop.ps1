@@ -1005,9 +1005,11 @@ function Export-LoopItem {
     if ($ExportHtml -or $ExportMd) {
         try {
             $tmpHtml = "$htmlPath.tmp.$PID"
+            # The HTML conversion fails transiently (400s seen in production),
+            # so these codes get a few quick retries here.
             Invoke-GraphRequest -Uri "$($script:GRAPH_BASE)/drives/$driveId/items/$itemId/content?format=html" `
                 -Raw -OutFile $tmpHtml -DriveId $driveId -ItemId $itemId `
-                -ExtraRetryStatusCodes @(404, 403) | Out-Null
+                -ExtraRetryStatusCodes @(400, 403, 404) | Out-Null
             Move-FileReliable -Source $tmpHtml -Destination $htmlPath
             $result.exported += 'page.html'
             Write-LogJsonl -Level 'INFO' -Event 'export_html' -DriveId $driveId -ItemId $itemId -Message 'HTML exported'
@@ -1039,6 +1041,10 @@ function Export-LoopItem {
         Remove-Item -LiteralPath $htmlPath -Force -ErrorAction SilentlyContinue
         $result.exported = $result.exported | Where-Object { $_ -ne 'page.html' }
     }
+
+    # Leave state untouched on failure, so the next run retries this item
+    # instead of skipping it as unchanged.
+    if ($result.error) { return $result }
 
     # Update state
     $stateETag = if ($metaETag) { $metaETag } else { Get-SafeProp $DriveItem 'eTag' }

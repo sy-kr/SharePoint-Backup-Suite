@@ -6,17 +6,11 @@ to the cross-platform `Run-Backups.ps1` orchestrator.
 
 ## Quick start
 
-1. Copy files to the project root (same directory as `spbackup.ps1`):
-
-   ```bash
-   cp examples/Run-Backups.ps1  .
-   cp examples/linux/run-backups.sh .
-   ```
-
+1. Copy `backup-config.example.psd1` to `backup-config.psd1` and edit it
+   (see [Scheduling](../README.md#scheduling) in the main README)
 2. Create the credential env file
-3. Edit `Run-Backups.ps1` — configure jobs, SMTP, and paths
-4. Test interactively: `pwsh -NoProfile -File Run-Backups.ps1`
-5. Add a cron entry (or systemd timer)
+3. Test interactively: `set -a; . /etc/spbackup/env; set +a; pwsh -NoProfile -File Run-Backups.ps1`
+4. Add a cron entry (or systemd timer)
 
 > **Interactive vs headless:** Running `Run-Backups.ps1` directly shows all
 > job output (including `--verbose`) in the console.  The `run-backups.sh`
@@ -37,13 +31,15 @@ sudo tee /etc/spbackup/env << 'EOF'
 TENANT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 CLIENT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 CLIENT_SECRET=your-client-secret
+SMTP_PASSWORD=your-smtp-password
 EOF
 sudo chmod 600 /etc/spbackup/env
 sudo chown root:root /etc/spbackup/env
 ```
 
 > **Note:** Values should **not** be quoted or exported. The wrapper script
-> sources the file and exports the variables itself.
+> sources the file and exports the variables itself. `SMTP_PASSWORD` is only
+> needed when `Smtp.User` is set in the config.
 
 If your env file is somewhere other than `/etc/spbackup/env`, override it:
 
@@ -139,8 +135,9 @@ journalctl -u spbackup.service --since today
 ```
 cron / systemd
   └── run-backups.sh
-        ├── source /etc/spbackup/env   (sets TENANT_ID, CLIENT_ID, CLIENT_SECRET)
+        ├── source /etc/spbackup/env   (TENANT_ID, CLIENT_ID, CLIENT_SECRET, SMTP_PASSWORD)
         └── exec pwsh Run-Backups.ps1 -Headless
+              ├── backup-config.psd1               (jobs, output, SMTP)
               ├── spbackup.ps1 library backup ...  (output to log files only)
               ├── spbackup.ps1 list backup ...
               ├── spbackup.ps1 loop backup ...
@@ -157,12 +154,3 @@ All logs are written to `<BackupBase>/orchestrator-logs/`:
 |------|----------|
 | `backup-report-<timestamp>.txt` | Overall summary (also emailed) |
 | `job-<label>.log` | Full output for each individual job |
-
----
-
-## Files
-
-| File | Purpose |
-|------|---------|
-| `run-backups.sh` | Thin bash wrapper — loads env, calls `Run-Backups.ps1` |
-| `Run-Backups.ps1` | Cross-platform orchestrator (shared — see `examples/`) |

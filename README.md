@@ -379,47 +379,59 @@ Checks environment variables, acquires a token, decodes the JWT to show permissi
 
 ## Scheduling
 
-An optional orchestrator script (`Run-Backups.ps1`) can run multiple backup
-jobs in sequence and send a consolidated email report. Copy the files you need
-from `examples/` to the project root (same directory as `spbackup.ps1`) and
-edit the configuration. See [examples/README.md](examples/README.md) for full
-details.
+`Run-Backups.ps1` runs several backup jobs in sequence, writes a per-job log,
+and emails one consolidated report. You don't need it for simple setups — you
+can call `spbackup.ps1` directly from cron or Task Scheduler.
 
-> **Tip:** You don't need the orchestrator for simple setups — you can call
-> `spbackup.ps1` directly from cron or Task Scheduler.
-
-### Linux (cron)
-
-```bash
-# Copy files to project root
-cp examples/Run-Backups.ps1      .
-cp examples/linux/run-backups.sh .
-```
-
-Create a credential env file at `/etc/spbackup/env` and add a cron entry:
-
-```cron
-0 2 * * * cd /opt/spbackup && /opt/spbackup/run-backups.sh >> /var/log/spbackup.log 2>&1
-```
-
-See [examples/linux/README.md](examples/linux/README.md) for env file setup,
-systemd timer alternative, and running individual jobs directly.
-
-### Windows (Task Scheduler)
+Jobs, the output location and SMTP settings live in `backup-config.psd1`, next
+to the script (or pass `-Config <path>`):
 
 ```powershell
-# Copy files to project root
-Copy-Item examples\Run-Backups.ps1                .
-Copy-Item examples\windows\Load-Credentials.ps1   .
-Copy-Item examples\windows\Setup-Credentials.ps1  .
-Copy-Item examples\windows\Run-Backups.cmd         .
+Copy-Item backup-config.example.psd1 backup-config.psd1
 ```
 
-Store credentials with `Setup-Credentials.ps1`, then create a Task Scheduler
-task pointing to `Run-Backups.cmd`.
+```powershell
+@{
+    BackupBase = 'D:\SharePointBackups'
 
-See [examples/windows/README.md](examples/windows/README.md) for credential
-management, job configuration, and Task Scheduler setup.
+    Smtp = @{
+        Server = 'smtp.example.com'
+        From   = 'backups@example.com'
+        User   = 'backups@example.com'
+        To     = @('admin@example.com')
+    }
+
+    Jobs = @(
+        @{ Label = 'Team Documents'; Tool = 'library'; Url = 'https://contoso.sharepoint.com/sites/TeamSite'; Library = 'Documents'; Out = 'TeamSite' }
+        @{ Label = 'Team Wiki';      Tool = 'loop';    Url = 'https://loop.cloud.microsoft/p/<workspace-id>'; Out = 'TeamWiki'; Args = @('--raw-loop') }
+    )
+}
+```
+
+| Job setting | Meaning |
+|-------------|---------|
+| `Label` | Name shown in logs and the report (unique) |
+| `Tool` | `library`, `list` or `loop` |
+| `Url` | Site, list or Loop workspace URL |
+| `Out` | Output folder, relative to `BackupBase` (unique) |
+| `Library` | Document library name (`library` jobs) |
+| `List` | List name, if it is not in the URL (`list` jobs, optional) |
+| `Args` | Extra `spbackup.ps1` flags, e.g. `@('--raw-loop')` (optional) |
+
+The config file holds no secrets and is ignored by git. The script checks it
+before running anything and stops with a message naming the bad setting.
+
+Credentials come from environment variables: `TENANT_ID`, `CLIENT_ID`,
+`CLIENT_SECRET`, and `SMTP_PASSWORD` when `Smtp.User` is set.
+
+- **Windows** — stored in Credential Manager by `Setup-Credentials.ps1`;
+  schedule `Run-Backups.cmd`. See [docs/windows.md](docs/windows.md).
+- **Linux** — read from an env file by `run-backups.sh`; schedule that with
+  cron or a systemd timer. See [docs/linux.md](docs/linux.md).
+
+Run `pwsh ./Run-Backups.ps1` to see job output in the console. The launchers
+pass `-Headless`, which writes only to log files. Reports and per-job logs go
+to `<BackupBase>/orchestrator-logs/`.
 
 ---
 
@@ -544,17 +556,15 @@ tools/
 └── requirements.txt       Python dependencies
 certs/
 └── README.md              Certificate setup instructions
-examples/
-├── README.md              Overview & getting-started guide
-├── Run-Backups.ps1        Cross-platform orchestrator (copy to project root)
-├── linux/
-│   ├── README.md          Cron / systemd timer setup
-│   └── run-backups.sh     Thin bash wrapper (copy to project root)
-└── windows/
-    ├── README.md          Task Scheduler & Credential Manager setup
-    ├── Load-Credentials.ps1   Reads credentials from Credential Manager
-    ├── Setup-Credentials.ps1  One-time credential storage
-    └── Run-Backups.cmd        Thin launcher for Task Scheduler
+Run-Backups.ps1            Orchestrator: runs the configured jobs, emails a report
+backup-config.example.psd1 Template for backup-config.psd1 (jobs, output, SMTP)
+Run-Backups.cmd            Windows launcher for Task Scheduler
+Setup-Credentials.ps1      Windows: one-time credential storage
+Load-Credentials.ps1       Windows: reads credentials from Credential Manager
+run-backups.sh             Linux launcher for cron / systemd
+docs/
+├── windows.md             Task Scheduler & Credential Manager setup
+└── linux.md               Cron / systemd timer setup
 ```
 
 ---

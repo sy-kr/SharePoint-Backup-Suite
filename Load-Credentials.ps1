@@ -13,7 +13,8 @@
     After execution, the following are set (if stored):
         $env:TENANT_ID
         $env:CLIENT_ID
-        $env:CLIENT_SECRET   (empty string if cert-only mode)
+        $env:CLIENT_SECRET   (unset in cert-only mode)
+        $env:SMTP_PASSWORD   (unset if no SMTP password is stored)
 
 .EXAMPLE
     . .\Load-Credentials.ps1
@@ -74,6 +75,7 @@ public static class CredManager {
 $_tenantId     = [CredManager]::Read('SPBackup:TenantId')
 $_clientId     = [CredManager]::Read('SPBackup:ClientId')
 $_clientSecret = [CredManager]::Read('SPBackup:ClientSecret')   # may be $null for cert-only
+$_smtpPassword = [CredManager]::Read('SPBackup:SmtpPassword')   # may be $null (no email auth)
 
 $_missing = @()
 if (-not $_tenantId) { $_missing += 'SPBackup:TenantId' }
@@ -95,8 +97,10 @@ if ($_clientSecret) {
     $_authMode = 'certificate'
 }
 
+if ($_smtpPassword) { $env:SMTP_PASSWORD = $_smtpPassword }
+
 # Clean up variables — don't leak to caller's scope
-Remove-Variable -Name _tenantId, _clientId, _clientSecret, _missing -ErrorAction SilentlyContinue
+Remove-Variable -Name _tenantId, _clientId, _clientSecret, _smtpPassword, _missing -ErrorAction SilentlyContinue
 
 Write-Verbose "Loaded SPBackup credentials from Credential Manager (auth: $_authMode)"
 Remove-Variable -Name _authMode -ErrorAction SilentlyContinue

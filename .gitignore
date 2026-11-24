@@ -28,6 +28,9 @@ Thumbs.db
 *~
 Run-Backups_Internal*
 
+# ── Local orchestrator config ───────────────────────────────────────────
+backup-config.psd1
+
 # ── Environment files with secrets ──────────────────────────────────────
 .env
 *.env

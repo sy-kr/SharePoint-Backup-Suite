@@ -8,11 +8,13 @@
     job sequentially, captures exit codes, timing, and per-job log files,
     then sends a single summary email via SMTP (with STARTTLS).
 
-    Copy this file to the same directory as spbackup.ps1 and edit the
-    CONFIGURATION section.  On Windows, also copy Load-Credentials.ps1
-    from examples/windows/ to load credentials from Credential Manager.
-    On Linux, set environment variables before running (e.g. via an env
-    file or wrapper script).
+    Jobs, output location and SMTP settings come from a config file
+    (backup-config.psd1 next to this script, or -Config <path>).  Copy
+    backup-config.example.psd1 to get started.
+
+    Credentials come from environment variables (TENANT_ID, CLIENT_ID,
+    CLIENT_SECRET, SMTP_PASSWORD).  On Windows, if TENANT_ID is not already
+    set, they are loaded from Credential Manager via Load-Credentials.ps1.
 
     By default (interactive), job output is streamed to both the console and
     per-job log files via Tee-Object, so --verbose output is visible in real
@@ -33,16 +35,14 @@
       1  - one or more jobs returned non-zero
 
 .EXAMPLE
-    # Interactive — verbose job output streams to console and log file:
+    # Interactive - verbose job output streams to console and log file:
     pwsh -NoProfile -File "C:\spbackup\Run-Backups.ps1"
 
-    # Headless (Task Scheduler / cron) — all output goes to log files only:
+    # Headless (Task Scheduler / cron) - all output goes to log files only:
     pwsh -NoProfile -File "C:\spbackup\Run-Backups.ps1" -Headless
-
-.NOTES
-    Edit the CONFIGURATION section below before first use.
 #>
 param(
+    [string]$Config = (Join-Path $PSScriptRoot 'backup-config.psd1'),
     [switch]$Headless
 )
 
@@ -101,7 +101,9 @@ function Get-JobFileChanges {
                     elseif ($line -match '\] file_download_deleted - Skipping \(deleted.+?\): (.+)') {
                         $changes.Deleted++
                     }
-                    elseif ($line -match '\] file_download_fail - .+?: (.+?) —') {
+                    # \u2014 is the em dash in the log message; escaped so this
+                    # file stays ASCII and survives being re-saved in any encoding.
+                    elseif ($line -match '\] file_download_fail - .+?: (.+?) \u2014') {
                         $changes.Failed.Add($Matches[1])
                     }
                 }
@@ -115,7 +117,7 @@ function Get-JobFileChanges {
                     elseif ($line -match '\] export_complete - Done: (.+)') {
                         $changes.Exported.Add($Matches[1].Trim())
                     }
-                    elseif ($line -match '\] export_meta_fail - ' -or $line -match '\] export_item_error - ') {
+                    elseif ($line -match '\] export_(meta|loop|html|md)_fail - ' -or $line -match '\] export_item_error - ') {
                         $failName = if ($lastExportName) { $lastExportName } else { '(unknown)' }
                         if (-not $changes.Failed.Contains($failName)) {
                             $changes.Failed.Add($failName)
@@ -138,7 +140,7 @@ function Get-JobFileChanges {
             }
         }
     } catch {
-        # Non-fatal — changes section will be empty
+        # Non-fatal - changes section will be empty
     }
     return $changes
 }
@@ -190,86 +192,145 @@ function Format-FileChangeLines {
 }
 
 # -----------------------------------------------------------------------------
-# CONFIGURATION - edit these values
+# Configuration
 # -----------------------------------------------------------------------------
+function Read-BackupConfig {
+    <#
+    .SYNOPSIS
+        Load and validate the .psd1 config file.  Throws a message naming the
+        offending setting, so mistakes surface before any job runs.
+    .OUTPUTS
+        Hashtable with BackupBase (string), Jobs (hashtable[]) and Smtp
+        (hashtable with defaults applied, or $null when email is disabled).
+    #>
+    param([string]$Path)
 
-# Where spbackup.ps1 lives (same directory as this script by default)
-$SpBackupRoot = $PSScriptRoot
-
-# Base output directory (each job appends its own subfolder)
-# Windows example: 'D:\SharePointBackups'
-# Linux example:   '/var/lib/spbackup'
-$BackupBase = '/var/lib/spbackup'
-
-# SMTP settings (set $SmtpServer to '' to disable email)
-$SmtpServer   = 'smtp.example.com'
-$SmtpPort     = 587
-$SmtpFrom     = 'backups@example.com'
-$SmtpUser     = 'backups@example.com'                     # set to '' for anonymous relay
-$SmtpPass     = ''                                        # set to '' for anonymous relay
-$SmtpUseSsl   = $true                                     # STARTTLS
-$SmtpTo       = @(
-    'admin@example.com'
-    # Add more recipients here
-)
-
-# Backup jobs - each entry is a hashtable with the spbackup.ps1 arguments.
-# Comment out or remove jobs you don't need.
-#
-# NOTE: Avoid --verbose for scheduled (unattended) runs.  Verbose output is
-#       useful interactively but generates huge log files and can cause
-#       pipeline backpressure that dramatically slows the backup.
-$Jobs = @(
-    # --- Document library backups ---
-    @{
-        Label = 'Team Site - Documents'
-        Tool  = 'library'
-        Args  = @('backup',
-                   '--url',     'https://contoso.sharepoint.com/sites/TeamSite',
-                   '--library', 'Documents',
-                   '--out',     (Join-Path $BackupBase 'TeamSite'))
+    if (-not (Test-Path -LiteralPath $Path)) {
+        throw "Config file not found: $Path`nCopy backup-config.example.psd1 to backup-config.psd1 and edit it."
     }
-    @{
-        Label = 'HR - Shared Documents'
-        Tool  = 'library'
-        Args  = @('backup',
-                   '--url',     'https://contoso.sharepoint.com/sites/HR',
-                   '--library', 'Shared Documents',
-                   '--out',     (Join-Path $BackupBase 'HR'))
-    }
-    # --- Microsoft List backups ---
-    @{
-        Label = 'Project Tasks (List)'
-        Tool  = 'list'
-        Args  = @('backup',
-                   '--url',     'https://contoso.sharepoint.com/sites/Projects/Lists/Tasks/AllItems.aspx',
-                   '--out',     (Join-Path $BackupBase 'Lists' 'ProjectTasks'))
-    }
-    # --- Microsoft Loop backups ---
-    # @{
-    #     Label = 'Team Wiki (Loop)'
-    #     Tool  = 'loop'
-    #     Args  = @('backup',
-    #                '--url',     'https://loop.cloud.microsoft/p/<your-loop-workspace-id>',
-    #                '--out',     (Join-Path $BackupBase 'TeamWiki'))
-    # }
-)
+    $cfg = Import-PowerShellDataFile -LiteralPath $Path
 
-# -----------------------------------------------------------------------------
-# END CONFIGURATION
-# -----------------------------------------------------------------------------
+    $unknown = @($cfg.Keys | Where-Object { $_ -notin 'BackupBase', 'Smtp', 'Jobs' })
+    if ($unknown) { throw "Config: unknown setting(s): $($unknown -join ', ')" }
 
-# -- Load credentials ---------------------------------------------------------
-# Windows: load from Credential Manager via Load-Credentials.ps1
-#          (copy from examples/windows/ to the same directory as this script)
-# Linux:   set TENANT_ID, CLIENT_ID, CLIENT_SECRET as environment variables
-#          before running (e.g. via /etc/spbackup/env or a wrapper script)
-$credLoader = Join-Path $PSScriptRoot 'Load-Credentials.ps1'
-if (Test-Path $credLoader) {
-    . $credLoader
+    $backupBase = $cfg['BackupBase']
+    if ($backupBase -isnot [string] -or [string]::IsNullOrWhiteSpace($backupBase)) {
+        throw 'Config: BackupBase must be a non-empty path.'
+    }
+
+    if (-not $cfg['Jobs']) { throw 'Config: Jobs must contain at least one job.' }
+    $jobs = @($cfg['Jobs'])
+    foreach ($job in $jobs) {
+        if ($job -isnot [hashtable]) { throw 'Config: each entry in Jobs must be a @{ ... } block.' }
+        $name = "job '$($job['Label'])'"
+        foreach ($key in 'Label', 'Tool', 'Url', 'Out') {
+            if ($job[$key] -isnot [string] -or [string]::IsNullOrWhiteSpace($job[$key])) {
+                throw "Config: $name is missing $key."
+            }
+        }
+        $unknown = @($job.Keys | Where-Object { $_ -notin 'Label', 'Tool', 'Url', 'Out', 'Library', 'List', 'Args' })
+        if ($unknown) { throw "Config: $name has unknown setting(s): $($unknown -join ', ')" }
+        if ($job.Tool -notin 'library', 'list', 'loop') {
+            throw "Config: $name has Tool '$($job.Tool)'; expected library, list or loop."
+        }
+        if ($job['Library'] -and $job.Tool -ne 'library') { throw "Config: $name sets Library, which only applies to Tool = 'library'." }
+        if ($job['List'] -and $job.Tool -ne 'list')       { throw "Config: $name sets List, which only applies to Tool = 'list'." }
+    }
+    # Labels name the per-job log files and Out holds each job's state, so
+    # neither may be shared between jobs.
+    foreach ($key in 'Label', 'Out') {
+        $dupes = @($jobs | Group-Object { $_[$key] } | Where-Object Count -gt 1 | ForEach-Object Name)
+        if ($dupes) { throw "Config: $key must be unique per job; repeated: $($dupes -join ', ')" }
+    }
+
+    $smtp = $null
+    $s = $cfg['Smtp']
+    if ($s -and $s['Server']) {
+        $unknown = @($s.Keys | Where-Object { $_ -notin 'Server', 'Port', 'From', 'To', 'User', 'UseSsl' })
+        if ($unknown) { throw "Config: Smtp has unknown setting(s): $($unknown -join ', ')" }
+        if (-not $s['From']) { throw 'Config: Smtp.From is required when Smtp.Server is set.' }
+        $to = @($s['To'] | Where-Object { $_ })
+        if ($to.Count -eq 0) { throw 'Config: Smtp.To needs at least one recipient.' }
+        $smtp = @{
+            Server = [string]$s['Server']
+            Port   = [int]($s['Port'] ?? 587)
+            From   = [string]$s['From']
+            To     = [string[]]$to
+            User   = [string]$s['User']             # empty = anonymous relay
+            UseSsl = [bool]($s['UseSsl'] ?? $true)  # STARTTLS
+        }
+    }
+
+    return @{ BackupBase = $backupBase; Jobs = $jobs; Smtp = $smtp }
 }
 
-$spbackupScript = Join-Path $SpBackupRoot 'spbackup.ps1'
+function Get-JobArguments {
+    <# Turn one config job into the argument list for spbackup.ps1. #>
+    param([hashtable]$Job, [string]$BackupBase)
+
+    $jobArgs = @($Job.Tool, 'backup', '--url', $Job.Url)
+    if ($Job['Library']) { $jobArgs += '--library', $Job.Library }
+    if ($Job['List'])    { $jobArgs += '--list', $Job.List }
+    # Out is relative to BackupBase; Combine also accepts an absolute Out.
+    $jobArgs += '--out', [System.IO.Path]::Combine($BackupBase, $Job.Out)
+    if ($Job['Args'])    { $jobArgs += @($Job.Args) }
+    return $jobArgs
+}
+
+function Send-ReportEmail {
+    <# Send a plain-text email through the configured SMTP server.  Throws on failure. #>
+    param(
+        [hashtable]$Smtp,
+        [string]$Password,
+        [string]$Subject,
+        [string]$Body,
+        [string]$AttachmentPath = ''
+    )
+    $client  = [System.Net.Mail.SmtpClient]::new($Smtp.Server, $Smtp.Port)
+    $message = [System.Net.Mail.MailMessage]::new()
+    try {
+        $client.EnableSsl = $Smtp.UseSsl
+        if ($Smtp.User -and $Password) {
+            $client.Credentials = [System.Net.NetworkCredential]::new($Smtp.User, $Password)
+        }
+        $message.From = [System.Net.Mail.MailAddress]::new($Smtp.From)
+        foreach ($to in $Smtp.To) { $message.To.Add($to) }
+        $message.Subject = $Subject
+        $message.Body    = $Body
+        if ($AttachmentPath -and (Test-Path -LiteralPath $AttachmentPath)) {
+            $message.Attachments.Add([System.Net.Mail.Attachment]::new($AttachmentPath))
+        }
+        $client.Send($message)
+    } finally {
+        $message.Dispose()   # also disposes the attachment
+        $client.Dispose()
+    }
+}
+
+# Config problems go to stderr even in headless mode, so cron / Task Scheduler
+# output shows why nothing ran.
+try {
+    $cfg = Read-BackupConfig -Path $Config
+} catch {
+    [Console]::Error.WriteLine("ERROR: $($_.Exception.Message)")
+    exit 1
+}
+$BackupBase = $cfg.BackupBase
+$Jobs       = $cfg.Jobs
+$Smtp       = $cfg.Smtp
+
+# Credentials come from the environment.  On Windows, fall back to Credential
+# Manager when they have not been set by the caller.
+if ($IsWindows -and -not $env:TENANT_ID) {
+    . (Join-Path $PSScriptRoot 'Load-Credentials.ps1')
+}
+
+# Take the SMTP password out of the environment, so the backup jobs and the
+# processes they start never see it.
+$smtpPassword = $env:SMTP_PASSWORD
+$env:SMTP_PASSWORD = $null
+
+$spbackupScript = Join-Path $PSScriptRoot 'spbackup.ps1'
 if (-not (Test-Path $spbackupScript)) {
     Write-Error "spbackup.ps1 not found at $spbackupScript"
     exit 1
@@ -303,18 +364,16 @@ try {
 foreach ($job in $Jobs) {
     $label    = $job.Label
     $tool     = $job.Tool
-    $jobArgs  = $job.Args
     $jobStart = Get-Date
 
     Write-Console "[$dateStr] Starting: $label" -ForegroundColor Cyan
 
-    # Build full argument list: tool + job-specific args
-    $fullArgs = @($tool) + $jobArgs
+    $fullArgs = Get-JobArguments -Job $job -BackupBase $BackupBase
 
     # Capture all output streams to a per-job log file.  In interactive mode
     # (default) Tee-Object also streams to the console so --verbose output is
     # visible in real time.  In headless mode, Out-File sends everything to
-    # the log only — no console output.
+    # the log only - no console output.
     $safeLabel = $label -replace '[^a-zA-Z0-9\-]', '_'
     $jobLog    = Join-Path $logDir "job-${safeLabel}.log"
 
@@ -473,7 +532,7 @@ Write-Console "Report saved to: $logFile" -ForegroundColor DarkGray
 # -----------------------------------------------------------------------------
 # Send email
 # -----------------------------------------------------------------------------
-if ($SmtpTo.Count -gt 0 -and $SmtpServer) {
+if ($Smtp) {
     $subject = if ($anyFailure) {
         "FAILED: SharePoint backup on $hostName - $dateStr ($failCount of $($results.Count) jobs failed)"
     } else {
@@ -481,39 +540,14 @@ if ($SmtpTo.Count -gt 0 -and $SmtpServer) {
     }
 
     try {
-        # Build the email using System.Net.Mail for full STARTTLS + credential control
-        $smtpClient = [System.Net.Mail.SmtpClient]::new($SmtpServer, $SmtpPort)
-        $smtpClient.EnableSsl = $SmtpUseSsl
-
-        if ($SmtpUser -and $SmtpPass) {
-            $smtpClient.Credentials = [System.Net.NetworkCredential]::new($SmtpUser, $SmtpPass)
-        }
-
-        $message = [System.Net.Mail.MailMessage]::new()
-        $message.From = [System.Net.Mail.MailAddress]::new($SmtpFrom)
-        foreach ($to in $SmtpTo) {
-            $message.To.Add($to)
-        }
-        $message.Subject = $subject
-        $message.Body    = $reportText
-
-        # Attach the report file
-        $attachment = $null
-        if (Test-Path $logFile) {
-            $attachment = [System.Net.Mail.Attachment]::new($logFile)
-            $message.Attachments.Add($attachment)
-        }
-
-        $smtpClient.Send($message)
-
-        # Clean up
-        if ($attachment) { $attachment.Dispose() }
-        $message.Dispose()
-        $smtpClient.Dispose()
-
-        Write-Console "Email sent to: $($SmtpTo -join ', ')" -ForegroundColor Green
+        Send-ReportEmail -Smtp $Smtp -Password $smtpPassword -Subject $subject -Body $reportText -AttachmentPath $logFile
+        Write-Console "Email sent to: $($Smtp.To -join ', ')" -ForegroundColor Green
     } catch {
-        Write-Console "WARNING: Failed to send email: $($_.Exception.Message)" -ForegroundColor Yellow
+        # Headless runs have no console, so record the failure in the report
+        # file - otherwise a broken mail setup is invisible.
+        $emailError = "EMAIL NOT SENT: $($_.Exception.GetBaseException().Message)"
+        Add-Content -LiteralPath $logFile -Value "`r`n$emailError" -Encoding utf8
+        Write-Console "WARNING: $emailError" -ForegroundColor Yellow
         Write-Console "The backup report is still available at: $logFile" -ForegroundColor Yellow
     }
 }
@@ -534,7 +568,7 @@ exit $exitCode
     Write-Console $crashLine -ForegroundColor Red
 
     # Try to send a crash-notification email
-    if ($SmtpTo.Count -gt 0 -and $SmtpServer) {
+    if ($Smtp) {
         try {
             $crashSubject = "CRASH: SharePoint backup orchestrator on $($env:COMPUTERNAME ?? (hostname)) - $((Get-Date).ToString('dd-MM-yyyy'))"
             $crashBody    = @"
@@ -558,20 +592,8 @@ $(
 $($_ | Out-String)
 "@
 
-            $client = [System.Net.Mail.SmtpClient]::new($SmtpServer, $SmtpPort)
-            $client.EnableSsl = $SmtpUseSsl
-            if ($SmtpUser -and $SmtpPass) {
-                $client.Credentials = [System.Net.NetworkCredential]::new($SmtpUser, $SmtpPass)
-            }
-            $msg = [System.Net.Mail.MailMessage]::new()
-            $msg.From = [System.Net.Mail.MailAddress]::new($SmtpFrom)
-            foreach ($to in $SmtpTo) { $msg.To.Add($to) }
-            $msg.Subject = $crashSubject
-            $msg.Body    = $crashBody
-            $client.Send($msg)
-            $msg.Dispose()
-            $client.Dispose()
-            Write-Console "Crash notification email sent to: $($SmtpTo -join ', ')" -ForegroundColor Yellow
+            Send-ReportEmail -Smtp $Smtp -Password $smtpPassword -Subject $crashSubject -Body $crashBody
+            Write-Console "Crash notification email sent to: $($Smtp.To -join ', ')" -ForegroundColor Yellow
         } catch {
             Write-Console "WARNING: Failed to send crash email: $($_.Exception.Message)" -ForegroundColor Yellow
         }
