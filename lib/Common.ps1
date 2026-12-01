@@ -11,6 +11,8 @@ $script:GRAPH_BASE       = 'https://graph.microsoft.com/v1.0'
 $script:TOKEN_URL_TEMPLATE = 'https://login.microsoftonline.com/{0}/oauth2/v2.0/token'
 $script:MAX_RETRIES      = 8
 $script:SAFE_NAME_MAX    = 80
+# Microsoft throttles undecorated traffic harder; this is their documented format.
+$script:USER_AGENT       = "NONISV|spbackup|spbackup/$($script:SUITE_VERSION)"
 
 # Derive project root from the lib/ directory this file lives in.
 # Only set if the caller hasn't already defined it.
@@ -27,7 +29,9 @@ $script:CachedSpTokenExpiry = [datetime]::MinValue
 $script:SharePointHostname  = $null
 $script:LogFilePath       = $null
 $script:VerboseOutput     = $false
-$script:Semaphore         = $null
+# When set (download workers), log entries are queued for the main thread
+# to write, so only one thread ever touches the log file.
+$script:LogQueue          = $null
 $script:RunTimestamp      = (Get-Date).ToUniversalTime().ToString('yyyyMMddTHHmmssZ')
 $script:ExitCode          = 0
 
@@ -63,6 +67,10 @@ function Write-LogJsonl {
     $entry['message'] = $Message
 
     $json = $entry | ConvertTo-Json -Compress -Depth 4
+    if ($script:LogQueue) {
+        $script:LogQueue.Enqueue(@($json, $Level, $Event, $Message))
+        return
+    }
     if ($script:LogFilePath) {
         $json | Out-File -FilePath $script:LogFilePath -Append -Encoding utf8
     }
@@ -261,7 +269,7 @@ function Parse-Arguments {
     # Superset of all boolean switches across list and loop scripts
     $boolSwitches = @(
         'dry-run', 'verbose', 'force', 'include-hidden', 'skip-attachments',
-        'raw-loop', 'html', 'md', 'yes-large'
+        'raw-loop', 'html', 'md', 'yes-large', 'as-config'
     )
 
     while ($i -lt $RawArgs.Count) {

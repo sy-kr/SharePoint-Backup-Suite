@@ -1,0 +1,410 @@
+#!/usr/bin/env pwsh
+# Tests for the library backup (backup-library.ps1 and lib/LibrarySync.ps1),
+# run end-to-end against the fake Graph server in FakeGraph.ps1 — real
+# downloads, real worker runspaces, real files in a temp directory.
+#
+#   pwsh tests/Test-LibrarySync.ps1
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+
+# Dot-sourcing loads the tool's functions without running a command.
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'backup-library.ps1')
+. (Join-Path $PSScriptRoot 'FakeGraph.ps1')
+. (Join-Path $PSScriptRoot 'TestHelpers.ps1')
+
+function Get-GraphToken { 'test-token' }   # replaces the real one: no Entra in tests
+
+# Retry back-offs in this (main) runspace are cut short; workers sleep for real.
+function Start-Sleep {
+    param([double]$Seconds = 0, [int]$Milliseconds = 0)
+    [System.Threading.Thread]::Sleep([int][math]::Min(50, $Seconds * 1000 + $Milliseconds))
+}
+
+$script:TempRoot = Join-Path ([System.IO.Path]::GetTempPath()) "spbackup-tests-$PID"
+$script:RunClock = [datetime]::UtcNow.AddDays(-1)   # recent, so retention does not prune the test archives
+
+function New-TestLibrary {
+    <# A fresh fake drive and an empty output directory. #>
+    $world = New-FakeGraph
+    $script:GRAPH_BASE = "$($world.BaseUrl)/v1.0"
+    $script:Throttle.PauseUntil = [datetime]::MinValue
+    $out = Join-Path $script:TempRoot ([guid]::NewGuid().ToString('N').Substring(0, 8))
+    [void](New-Item -ItemType Directory -Path $out -Force)
+    return @{ World = $world; Out = $out; Run = '' }
+}
+
+function Invoke-Sync {
+    <# One backup run; each gets its own run timestamp (and so its own archive folder, named in $T.Run). #>
+    param($T, [string]$DeltaLink = '', [hashtable]$Extra = @{})
+    $script:RunClock     = $script:RunClock.AddMinutes(1)
+    $script:RunTimestamp = $script:RunClock.ToString('yyyyMMddTHHmmssZ')
+    $T.Run = $script:RunTimestamp
+    $result = Sync-Library -DriveId 'D' -OutDir $T.Out -DeltaLink $DeltaLink -Concurrency 4 @Extra
+    if ($T.World.ServerErrors.Count) { throw "Fake server error: $($T.World.ServerErrors[0])" }
+    return $result
+}
+
+function Get-DownloadCount { param($T) @($T.World.Requests | Where-Object { $_ -match '/content$' }).Count }
+function Get-BackedUp      { param($T, [string]$RelPath) Get-Content -Raw -LiteralPath (Join-Path $T.Out 'files' $RelPath) }
+function Get-Archived      { param($T, [string]$RelPath) Get-Content -Raw -LiteralPath (Join-Path $T.Out 'archive' $T.Run $RelPath) }
+function Test-BackedUp     { param($T, [string]$RelPath) Test-Path -LiteralPath (Join-Path $T.Out 'files' $RelPath) }
+
+# ─────────────────────────────────────────────────────────────────────────────
+
+Test 'first run downloads everything into SharePoint''s folder structure, in parallel' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w F1 'Board Papers' -Folder
+    Set-FakeItem $w F2 'May 2026' -ParentId F1 -Folder
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -ParentId F1 -Content 'bravo'
+    Set-FakeItem $w C 'c: draft?.txt' -ParentId F2 -Content 'charlie'
+    foreach ($n in 1..5) { Set-FakeItem $w "X$n" "x$n.bin" -ParentId F2 -Content ("x" * (1000 * $n)) }
+    $w.ContentDelayMs = 300
+
+    $r = Invoke-Sync $t
+
+    Assert-True $r.Complete 'run is complete'
+    Assert-True $r.DeltaLink 'a delta link is returned'
+    Assert-Equal 8 $r.Stats.Downloaded 'files downloaded'
+    Assert-Equal 'alpha'   (Get-BackedUp $t 'a.txt')
+    Assert-Equal 'bravo'   (Get-BackedUp $t 'Board Papers/b.txt')
+    Assert-Equal 'charlie' (Get-BackedUp $t 'Board Papers/May 2026/c_ draft_.txt') 'unsafe characters are replaced'
+    Assert-True ($w.MaxInFlight -ge 2) "downloads overlap (max in flight was $($w.MaxInFlight))"
+    Assert-Equal '2026-02-01T10:00:00Z' ([System.IO.File]::GetLastWriteTimeUtc((Join-Path $t.Out 'files' 'a.txt')).ToString('yyyy-MM-ddTHH:mm:ssZ')) 'modified time'
+
+    $index = Open-LibraryIndex -OutDir $t.Out -WithHashes
+    Assert-Equal (Get-FileHash -LiteralPath (Join-Path $t.Out 'files' 'a.txt') -Algorithm SHA256).Hash.ToLowerInvariant() `
+        $index.Files['A'][$script:F_SHA256] 'hash computed during download'
+    Assert-True (-not (Test-Path (Join-Path $t.Out '.partial' '*'))) 'no partial files left behind'
+    Stop-FakeGraph $w
+}
+
+Test 'an interrupted run resumes without downloading anything twice' {
+    $t = New-TestLibrary
+    $w = $t.World
+    $w.PageSize = 2
+    foreach ($n in 1..6) { Set-FakeItem $w "N$n" "n$n.txt" -Content "file $n" }
+    $w.FailDeltaOnRequest = 3     # the listing dies on its third page
+
+    $first = Invoke-Sync $t
+    Assert-True (-not $first.Complete) 'first run reports itself incomplete'
+    Assert-Equal 3 $first.Stats.Downloaded 'files from the pages that were listed'
+
+    # A crash can also leave a half-written last line in the index.
+    Add-Content -LiteralPath (Join-Path $t.Out 'index.jsonl') -Value '{"id":"N6","parent":"RO' -NoNewline
+
+    $second = Invoke-Sync $t
+    Assert-True $second.Complete 'second run completes'
+    Assert-Equal 3 $second.Stats.Downloaded 'only the remaining files'
+    Assert-Equal 6 (Get-DownloadCount $t) 'total downloads across both runs'
+    Assert-Equal 'file 6' (Get-BackedUp $t 'n6.txt')
+    Stop-FakeGraph $w
+}
+
+Test 'changed and deleted files go to the archive; unchanged files are left alone' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha v1'
+    Set-FakeItem $w B 'b.txt' -Content 'bravo'
+    Set-FakeItem $w C 'c.txt' -Content 'charlie'
+    $first = Invoke-Sync $t
+
+    Set-FakeItem $w A 'a.txt' -Content 'alpha v2'
+    Remove-FakeItem $w B
+    Set-FakeItem $w D 'd.txt' -Content 'delta'
+    $second = Invoke-Sync $t -DeltaLink $first.DeltaLink
+
+    Assert-Equal 2 $second.Stats.Downloaded 'changed + new'
+    Assert-Equal 5 (Get-DownloadCount $t) 'c.txt was not downloaded again'
+    Assert-Equal 'alpha v2' (Get-BackedUp $t 'a.txt')
+    Assert-Equal 'alpha v1' (Get-Archived $t 'a.txt') 'previous version archived'
+    Assert-True (-not (Test-BackedUp $t 'b.txt')) 'deleted file is no longer in files/'
+    Assert-Equal 'bravo' (Get-Archived $t 'b.txt') 'deleted file archived'
+    Assert-Equal 'delta' (Get-BackedUp $t 'd.txt')
+    Assert-Equal 3 $second.TotalFiles 'files in the index'
+    Stop-FakeGraph $w
+}
+
+Test 'a file that fails is retried on later runs, though delta no longer lists it' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -Content 'bravo'
+    $w.Fail['B'] = @{ Status = 403; Times = -1 }
+
+    $first = Invoke-Sync $t
+    Assert-True $first.Complete 'the listing itself completed'
+    Assert-Equal 1 $first.Pending['B'].Runs 'b.txt is pending after run 1'
+
+    $second = Invoke-Sync $t -DeltaLink $first.DeltaLink
+    Assert-Equal 2 $second.Pending['B'].Runs 'still failing: counted again'
+
+    $w.Fail.Remove('B')
+    $third = Invoke-Sync $t -DeltaLink $second.DeltaLink
+    Assert-Equal 0 $third.Pending.Count 'nothing pending after it succeeds'
+    Assert-Equal 'bravo' (Get-BackedUp $t 'b.txt')
+    Stop-FakeGraph $w
+}
+
+Test 'renaming a folder on SharePoint moves the local folder; later changes land in it' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w F1 'Old name' -Folder
+    Set-FakeItem $w A 'a.txt' -ParentId F1 -Content 'alpha v1'
+    $first = Invoke-Sync $t
+
+    Set-FakeItem $w F1 'New name' -Folder       # delta reports only the folder, not a.txt
+    $second = Invoke-Sync $t -DeltaLink $first.DeltaLink
+    Assert-Equal 1 (Get-DownloadCount $t) 'nothing downloaded for a rename'
+    Assert-Equal 'alpha v1' (Get-BackedUp $t 'New name/a.txt')
+    Assert-True (-not (Test-BackedUp $t 'Old name')) 'old folder is gone'
+
+    Set-FakeItem $w A 'a.txt' -ParentId F1 -Content 'alpha v2'
+    $null = Invoke-Sync $t -DeltaLink $second.DeltaLink
+    Assert-Equal 'alpha v2' (Get-BackedUp $t 'New name/a.txt')
+    Assert-Equal 'alpha v1' (Get-Archived $t 'New name/a.txt')
+    Stop-FakeGraph $w
+}
+
+Test 'a file whose folder delta never sent is still placed correctly' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w F1 'Unlisted' -Folder
+    Set-FakeItem $w A 'a.txt' -ParentId F1 -Content 'alpha'
+    [void]$w.HideFromDelta.Add('F1')
+
+    $null = Invoke-Sync $t
+    Assert-Equal 'alpha' (Get-BackedUp $t 'Unlisted/a.txt')
+    Stop-FakeGraph $w
+}
+
+Test 'deleting a folder archives it with everything inside' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w F1 'Project' -Folder
+    Set-FakeItem $w F2 'Sub' -ParentId F1 -Folder
+    Set-FakeItem $w A 'a.txt' -ParentId F1 -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -ParentId F2 -Content 'bravo'
+    Set-FakeItem $w C 'keep.txt' -Content 'charlie'
+    $first = Invoke-Sync $t
+
+    Remove-FakeItem $w F1                        # only the folder is reported
+    $second = Invoke-Sync $t -DeltaLink $first.DeltaLink
+    Assert-True (-not (Test-BackedUp $t 'Project')) 'folder removed from files/'
+    Assert-Equal 'alpha' (Get-Archived $t 'Project/a.txt')
+    Assert-Equal 'bravo' (Get-Archived $t 'Project/Sub/b.txt')
+    Assert-Equal 1 $second.TotalFiles 'only keep.txt remains indexed'
+    Stop-FakeGraph $w
+}
+
+Test 'takes over a backup made by the previous version without downloading it again' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w F1 'Docs' -Folder
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -ParentId F1 -Content 'bravo'
+    $files = Join-Path $t.Out 'files'
+    [void](New-Item -ItemType Directory -Path (Join-Path $files 'Docs') -Force)
+    Set-Content -LiteralPath (Join-Path $files 'a.txt') -Value 'alpha' -NoNewline
+    Set-Content -LiteralPath (Join-Path $files 'Docs' 'b.txt') -Value 'bravo' -NoNewline
+    Set-Content -LiteralPath (Join-Path $files 'deleted-long-ago.txt') -Value 'stale' -NoNewline
+
+    $r = Invoke-Sync $t -Extra @{
+        LegacyEtags  = @{ A = '"{A},1"'; B = '"{B},1"' }
+        LegacyHashes = @{ A = 'hash-from-old-manifest' }
+    }
+    Assert-Equal 0 (Get-DownloadCount $t) 'nothing downloaded'
+    Assert-Equal 2 $r.Stats.Adopted 'both files adopted'
+    Assert-Equal 'stale' (Get-Archived $t 'deleted-long-ago.txt') 'file SharePoint no longer has is archived'
+    $index = Open-LibraryIndex -OutDir $t.Out -WithHashes
+    Assert-Equal 'hash-from-old-manifest' $index.Files['A'][$script:F_SHA256] 'old hash carried over'
+    Stop-FakeGraph $w
+}
+
+Test 'an expired delta link falls back to a full scan, which also notices deletions' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -Content 'bravo'
+    $first = Invoke-Sync $t
+
+    [void]$w.GoneTokens.Add(($first.DeltaLink -replace '.*token=', ''))
+    Remove-FakeItem $w B
+    $second = Invoke-Sync $t -DeltaLink $first.DeltaLink
+    Assert-True $second.Complete 'run completes'
+    Assert-True ($second.DeltaLink -and $second.DeltaLink -ne $first.DeltaLink) 'a new delta link is issued'
+    Assert-Equal 2 (Get-DownloadCount $t) 'nothing downloaded again'
+    Assert-Equal 'bravo' (Get-Archived $t 'b.txt') 'file missing from the full scan is archived'
+    Stop-FakeGraph $w
+}
+
+Test 'if the index is lost, files already on disk are matched by size and modified time' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -Content 'bravo'
+    $null = Invoke-Sync $t
+    Remove-Item -LiteralPath (Join-Path $t.Out 'index.jsonl')
+
+    $r = Invoke-Sync $t
+    Assert-Equal 2 $r.Stats.Adopted 'files adopted'
+    Assert-Equal 2 (Get-DownloadCount $t) 'nothing downloaded again'
+    Stop-FakeGraph $w
+}
+
+Test 'a dry run reports what it would do and writes nothing' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w F1 'Docs' -Folder
+    Set-FakeItem $w A 'a.txt' -ParentId F1 -Content 'alpha'
+
+    $r = Invoke-Sync $t -Extra @{ DryRun = $true }
+    Assert-Equal 1 $r.Stats.WouldDownload 'files it would download'
+    Assert-Equal 5 $r.Stats.WouldBytes 'bytes it would download'
+    Assert-Equal 0 @(Get-ChildItem -LiteralPath $t.Out -Force).Count 'output directory untouched'
+    Stop-FakeGraph $w
+}
+
+Test 'a throttled download pauses the whole pool, then succeeds' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    $w.Fail['A'] = @{ Status = 429; Times = 1; RetryAfter = 2 }
+    $before = [datetime]::UtcNow
+
+    $r = Invoke-Sync $t
+    Assert-Equal 1 $r.Stats.Downloaded 'file downloaded after the retry'
+    Assert-True ($script:Throttle.PauseUntil -gt $before.AddSeconds(1)) 'the worker''s Retry-After set the shared pause'
+    Stop-FakeGraph $w
+}
+
+Test 'Save-GraphFile gives up on a missing file after its 404 retries' {
+    $t = New-TestLibrary
+    $target = Join-Path $t.Out 'missing.tmp'
+    $r = Save-GraphFile -Uri "$($script:GRAPH_BASE)/drives/D/items/NOPE/content" -Path $target
+    Assert-True (-not $r.Ok) 'download fails'
+    Assert-Equal 404 $r.StatusCode
+    Assert-Equal 3 (Get-DownloadCount $t) 'attempts'
+    Assert-True (-not (Test-Path $target)) 'nothing left on disk'
+    Stop-FakeGraph $t.World
+}
+
+Test 'Save-GraphFile abandons a stalled download and retries it' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.bin' -Content ('s' * 200000)
+    [void]$w.StallOnce.Add('A')
+    $script:DOWNLOAD_STALL_SECONDS = 5
+    try {
+        $r = Save-GraphFile -Uri "$($script:GRAPH_BASE)/drives/D/items/A/content" -Path (Join-Path $t.Out 'a.tmp')
+    } finally {
+        $script:DOWNLOAD_STALL_SECONDS = 120
+    }
+    Assert-True $r.Ok 'second attempt succeeds'
+    Assert-Equal 200000 $r.Size
+    Assert-Equal 2 (Get-DownloadCount $t) 'attempts'
+    Stop-FakeGraph $w
+}
+
+Test 'Retry-After is read in both its forms' {
+    $response = [System.Net.Http.HttpResponseMessage]::new(429)
+    $response.Headers.Add('Retry-After', '37')
+    Assert-Equal 37 (Get-RetryAfterSeconds $response) 'seconds form'
+    $response = [System.Net.Http.HttpResponseMessage]::new(503)
+    $response.Headers.Add('Retry-After', [DateTimeOffset]::UtcNow.AddSeconds(90).ToString('r'))
+    $seconds = Get-RetryAfterSeconds $response
+    Assert-True ($seconds -ge 85 -and $seconds -le 91) "date form (got $seconds)"
+}
+
+Test 'archives older than the retention period are pruned, and nothing else' {
+    $t = New-TestLibrary
+    $archive = Join-Path $t.Out 'archive'
+    $recent  = (Get-Date).ToUniversalTime().AddDays(-10).ToString('yyyyMMddTHHmmssZ')
+    foreach ($name in '20200101T000000Z', $recent, 'not-a-run-folder') {
+        [void](New-Item -ItemType Directory -Path (Join-Path $archive $name) -Force)
+    }
+    Assert-Equal 1 (Remove-ExpiredArchives -ArchiveDir $archive -RetainDays 180) 'folders removed'
+    Assert-Equal "$recent not-a-run-folder" ((Get-ChildItem $archive | Sort-Object Name).Name -join ' ') 'what is left'
+    Assert-Equal 0 (Remove-ExpiredArchives -ArchiveDir $archive -RetainDays 0) '0 keeps everything'
+    Stop-FakeGraph $t.World
+}
+
+# ── The backup and verify commands ──────────────────────────────────────────
+
+function Invoke-BackupCommand {
+    <# Run "library backup" as the CLI would; returns its exit code. #>
+    param($T, [hashtable]$Options = @{})
+    $script:RunClock     = $script:RunClock.AddMinutes(1)
+    $script:RunTimestamp = $script:RunClock.ToString('yyyyMMddTHHmmssZ')
+    $T.Run = $script:RunTimestamp
+    $script:ExitCode = 0
+    Invoke-LibraryBackupCommand -Opts (@{ url = 'https://contoso.sharepoint.com/sites/Team'; library = 'Documents'; out = $T.Out } + $Options) 6>$null
+    return $script:ExitCode
+}
+
+Test 'the backup command converts state from the previous version, then runs incrementally' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -Content 'bravo'
+    # What the previous version left behind: files, eTags in .state.json, a manifest.
+    [void](New-Item -ItemType Directory -Path (Join-Path $t.Out 'files'))
+    Set-Content -LiteralPath (Join-Path $t.Out 'files' 'a.txt') -Value 'alpha' -NoNewline
+    Set-Content -LiteralPath (Join-Path $t.Out 'files' 'b.txt') -Value 'bravo' -NoNewline
+    Save-State -Path (Join-Path $t.Out '.state.json') -State @{
+        'drive:D' = @{ deltaLink = 'https://stale.invalid/delta'; fileEtags = @{ A = '"{A},1"'; B = '"{B},1"' } }
+    }
+    Set-Content -LiteralPath (Join-Path $t.Out 'manifest.json') -Value '{"files":[{"itemId":"A","sha256":"old-hash"}]}'
+
+    Assert-Equal 0 (Invoke-BackupCommand $t) 'exit code of the takeover run'
+    Assert-Equal 0 (Get-DownloadCount $t) 'nothing downloaded'
+    $state = (Read-State -Path (Join-Path $t.Out '.state.json'))['drive:D']
+    Assert-True (-not $state.ContainsKey('fileEtags')) 'old eTag list is dropped from the state file'
+    Assert-True ($state['deltaLink'] -like "$($w.BaseUrl)*") 'a fresh delta link is saved'
+    Assert-True (Test-Path (Join-Path $t.Out 'manifest.legacy.json')) 'old manifest is kept under a new name'
+
+    Set-FakeItem $w A 'a.txt' -Content 'alpha v2'
+    Assert-Equal 0 (Invoke-BackupCommand $t) 'exit code of the incremental run'
+    Assert-Equal 1 (Get-DownloadCount $t) 'only the changed file is downloaded'
+    Assert-Equal 'alpha' (Get-Archived $t 'a.txt')
+    Stop-FakeGraph $w
+}
+
+Test 'the backup command exits 1 and keeps its delta position when the listing fails' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Assert-Equal 0 (Invoke-BackupCommand $t)
+    $saved = (Read-State -Path (Join-Path $t.Out '.state.json'))['drive:D']['deltaLink']
+
+    $w.FailDeltaOnRequest = $w.DeltaRequests + 1
+    Assert-Equal 1 (Invoke-BackupCommand $t) 'exit code'
+    Assert-Equal $saved (Read-State -Path (Join-Path $t.Out '.state.json'))['drive:D']['deltaLink'] 'delta link unchanged'
+    Stop-FakeGraph $w
+}
+
+Test 'verify passes on a good backup and reports missing and corrupted files' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -Content 'bravo'
+    Set-FakeItem $w C 'c.txt' -Content 'charlie'
+    $null = Invoke-BackupCommand $t
+
+    $script:ExitCode = 0
+    Invoke-LibraryVerifyCommand -Opts @{ out = $t.Out } 6>$null
+    Assert-Equal 0 $script:ExitCode 'clean backup'
+
+    Remove-Item -LiteralPath (Join-Path $t.Out 'files' 'a.txt')
+    Set-Content -LiteralPath (Join-Path $t.Out 'files' 'b.txt') -Value 'brav0' -NoNewline   # same size, different content
+    $output = Invoke-LibraryVerifyCommand -Opts @{ out = $t.Out } 6>&1 | Out-String
+    Assert-Equal 2 $script:ExitCode 'damaged backup'
+    Assert-True ($output -match 'MISSING: a\.txt' -and $output -match 'HASH MISMATCH: b\.txt') "both problems are named in: $output"
+    $script:ExitCode = 0
+    Stop-FakeGraph $w
+}
+
+Remove-Item -LiteralPath $script:TempRoot -Recurse -Force -ErrorAction SilentlyContinue
+Complete-Tests

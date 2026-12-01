@@ -1,13 +1,11 @@
-Place your .pfx certificate file here as `spbackup.pfx` for automatic discovery.
+A PFX certificate placed here as `spbackup.pfx` is used automatically when
+`CERT_THUMBPRINT` is not set. Certificate files in this folder are ignored by git.
 
-The certificate is required only for downloading Microsoft List attachments,
-which uses the SharePoint REST API with certificate-based authentication.
+This is the usual setup on Linux. On Windows, prefer a certificate in the
+user's certificate store with a non-exportable key, so no private key sits on
+disk; see docs/windows.md.
 
-If you don't need list attachments, no certificate is required.
-
-To set up:
-1. Generate or obtain an X.509 certificate (.pfx with private key)
-2. Upload the public key (.cer) to your Azure AD app registration
-3. Place the .pfx file here as `spbackup.pfx`
-4. Optionally set CERT_PATH env var to override the auto-discovery path
-5. Optionally set CERT_PASSWORD env var if the .pfx is password-protected
+1. Create the certificate (see "Certificate" in the main README)
+2. Upload its public key (.cer / .pem) to the app registration
+3. Place the .pfx here as `spbackup.pfx`, readable only by the backup user
+4. Set `CERT_PATH` to use a different location, and `CERT_PASSWORD` if the .pfx has a password

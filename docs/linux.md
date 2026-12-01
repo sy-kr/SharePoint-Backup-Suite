@@ -30,7 +30,6 @@ sudo mkdir -p /etc/spbackup
 sudo tee /etc/spbackup/env << 'EOF'
 TENANT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
 CLIENT_ID=xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx
-CLIENT_SECRET=your-client-secret
 SMTP_PASSWORD=your-smtp-password
 EOF
 sudo chmod 600 /etc/spbackup/env
@@ -40,6 +39,11 @@ sudo chown root:root /etc/spbackup/env
 > **Note:** Values should **not** be quoted or exported. The wrapper script
 > sources the file and exports the variables itself. `SMTP_PASSWORD` is only
 > needed when `Smtp.User` is set in the config.
+
+Authentication is by certificate: place a PFX at `certs/spbackup.pfx`, readable
+only by the backup user (see [Certificate](../README.md#certificate) in the
+main README). If it lives elsewhere or has a password, add `CERT_PATH` /
+`CERT_PASSWORD` to the env file.
 
 If your env file is somewhere other than `/etc/spbackup/env`, override it:
 
@@ -135,7 +139,7 @@ journalctl -u spbackup.service --since today
 ```
 cron / systemd
   └── run-backups.sh
-        ├── source /etc/spbackup/env   (TENANT_ID, CLIENT_ID, CLIENT_SECRET, SMTP_PASSWORD)
+        ├── source /etc/spbackup/env   (TENANT_ID, CLIENT_ID, SMTP_PASSWORD)
         └── exec pwsh Run-Backups.ps1 -Headless
               ├── backup-config.psd1               (jobs, output, SMTP)
               ├── spbackup.ps1 library backup ...  (output to log files only)

@@ -17,6 +17,7 @@
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'   # progress bars slow every download
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Load shared libraries
@@ -399,7 +400,6 @@ function Invoke-ListBackupCommand {
     $listName     = $Opts['list']
     $listId       = $Opts['list-id']
     $outDir       = $Opts['out']
-    $concurrency  = [int]($Opts['concurrency'] ?? 4)
     $sinceDate    = $Opts['since']       ?? ''
     $statePath    = $Opts['state']       ?? ''
     $dryRun       = [bool]$Opts['dry-run']
@@ -422,7 +422,6 @@ function Invoke-ListBackupCommand {
 
     if (-not $statePath) { $statePath = Join-Path $outDir '.state.json' }
 
-    $script:Semaphore = [System.Threading.Semaphore]::new($concurrency, $concurrency)
 
     if (-not (Test-Path $outDir)) {
         New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -436,7 +435,7 @@ function Invoke-ListBackupCommand {
     $script:LogFilePath = Join-Path $logsDir "run-$($script:RunTimestamp).log.jsonl"
 
     Write-LogJsonl -Level 'INFO' -Event 'backup_start' -Url $siteUrl `
-        -Message "List backup starting: list=$($listName ?? $listId), concurrency=$concurrency, skipAttachments=$skipAttach"
+        -Message "List backup starting: list=$($listName ?? $listId), skipAttachments=$skipAttach"
 
     # 1) Resolve site
     $site      = Resolve-SiteFromUrl -Url $siteUrl
@@ -582,14 +581,10 @@ function Invoke-ListBackupCommand {
         $spAccessOk = Test-SharePointAccess -SiteWebUrl $siteWebUrl
         if (-not $spAccessOk) {
             Write-LogJsonl -Level 'WARN' -Event 'attachments_sp_no_access' -SiteId $siteId -ListId $targetListId `
-                -Message 'SharePoint REST API not accessible — cannot download attachments. Cert-based auth required.'
+                -Message 'SharePoint REST API not accessible — cannot download attachments.'
             Write-Host ''
-            Write-Host '  ⚠ Attachment download skipped — SharePoint REST API access not available.' -ForegroundColor Yellow
-            Write-Host '    SharePoint requires certificate-based auth for app-only REST API access.' -ForegroundColor DarkYellow
-            Write-Host '    To enable attachments:' -ForegroundColor DarkYellow
-            Write-Host '      1. Place a .pfx certificate at ./certs/spbackup.pfx (or set CERT_PATH)' -ForegroundColor White
-            Write-Host '      2. Upload the .cer public key to your app registration in Azure Portal' -ForegroundColor White
-            Write-Host '      3. Grant SharePoint > Sites.Read.All (Application) permission + admin consent' -ForegroundColor White
+            Write-Host '  ⚠ Attachment download skipped — the SharePoint REST API refused access.' -ForegroundColor Yellow
+            Write-Host '    Grant the app SharePoint > Sites.Read.All (Application) with admin consent.' -ForegroundColor DarkYellow
             Write-Host ''
         } else {
             $attachDir = Join-Path $outDir 'attachments'
@@ -812,37 +807,8 @@ function Invoke-ListDiagnoseCommand {
     Write-Host '=== List Backup Diagnostic ===' -ForegroundColor Cyan
     Write-Host ''
 
-    # 1) Env vars & auth method
-    Write-Host '1. Environment variables' -ForegroundColor Yellow
-    $tenantId     = $env:TENANT_ID
-    $clientId     = $env:CLIENT_ID
-    $clientSecret = $env:CLIENT_SECRET
-    Write-Host "   TENANT_ID:     $(if ($tenantId) { $tenantId } else { '(NOT SET)' })"
-    Write-Host "   CLIENT_ID:     $(if ($clientId) { $clientId } else { '(NOT SET)' })"
-    Write-Host "   CLIENT_SECRET: $(if ($clientSecret) { $clientSecret.Substring(0, [math]::Min(4, $clientSecret.Length)) + '***' + ' (' + $clientSecret.Length + ' chars)' } else { '(not set — will use certificate auth)' })"
-
-    $cert = Find-Certificate
-    if ($cert) {
-        Write-Host "   CERT:          $($cert.Subject) (thumbprint=$($cert.Thumbprint))" -ForegroundColor Green
-        $cert.Dispose()
-    } elseif (-not $clientSecret) {
-        Write-Host '   CERT:          (not found)' -ForegroundColor Red
-    } else {
-        Write-Host '   CERT:          (not found — SP REST attachment downloads will be unavailable)' -ForegroundColor DarkYellow
-    }
-
-    $authMethod = if ($clientSecret) { 'client_secret' } else { 'certificate' }
-    Write-Host "   Auth method:   $authMethod"
-    Write-Host ''
-
-    if (-not $tenantId -or -not $clientId) {
-        Write-Host '   FAIL: TENANT_ID and CLIENT_ID are required.' -ForegroundColor Red
-        return
-    }
-    if (-not $clientSecret -and -not (Find-Certificate)) {
-        Write-Host '   FAIL: Neither CLIENT_SECRET nor a certificate is available.' -ForegroundColor Red
-        return
-    }
+    # 1) Credentials
+    if (-not (Show-AuthDiagnostic)) { return }
 
     # 2) Token
     Write-Host '2. Token acquisition' -ForegroundColor Yellow
@@ -922,7 +888,6 @@ BACKUP OPTIONS:
   --list <name>         List display name (required unless --list-id is given)
   --list-id <id>        List GUID (alternative to --list)
   --out <dir>           Output directory (required)
-  --concurrency <N>     Max parallel downloads (default: 4)
   --since <ISO date>    Only items modified after this date
   --state <path>        State file path (default: <out>/.state.json)
   --force               Re-export everything, ignoring state
@@ -934,13 +899,10 @@ ENVIRONMENT VARIABLES (required):
   TENANT_ID             Azure AD / Entra tenant ID
   CLIENT_ID             App registration client ID
 
-AUTHENTICATION (one of the following):
-  CLIENT_SECRET         App registration client secret
-  CERT_PATH             Path to .pfx certificate (auto-discovered from ./certs/)
-  CERT_PASSWORD         Certificate password (if any)
-
-  Certificate auth is also required for SP REST attachment downloads,
-  even when using CLIENT_SECRET for Graph API.
+CERTIFICATE (one of the following):
+  CERT_THUMBPRINT       Certificate in the current user's store (recommended on Windows)
+  CERT_PATH             Path to a .pfx file (default: ./certs/spbackup.pfx)
+  CERT_PASSWORD         Password for the .pfx (if any)
 "@
     Write-Host $usage
 }

@@ -1,13 +1,17 @@
 # Configuration for Run-Backups.ps1.
 #
 # Copy this file to backup-config.psd1 (next to Run-Backups.ps1) and edit it.
-# It holds no secrets: credentials, including the SMTP password, come from
-# Windows Credential Manager (Setup-Credentials.ps1) or environment variables.
+# It holds no secrets: the SMTP password and the certificate reference come
+# from Windows Credential Manager (Setup-Credentials.ps1) or environment variables.
 @{
     # Root output directory.  Each job writes to its own 'Out' folder below it;
     # reports and per-job logs go to <BackupBase>/orchestrator-logs.
     # Windows example: 'D:\SharePointBackups'
     BackupBase = '/var/lib/spbackup'
+
+    # Days a library backup keeps previous versions of changed files, and files
+    # deleted on SharePoint, in its archive folder.  Default 180; 0 = forever.
+    RetainDays = 180
 
     # Email report.  Remove this block (or set Server = '') to disable email.
     Smtp = @{

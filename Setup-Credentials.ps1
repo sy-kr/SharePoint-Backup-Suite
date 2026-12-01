@@ -8,8 +8,10 @@
     Credentials are encrypted with the user's DPAPI key — only this Windows
     account on this machine can retrieve them.
 
-    If you are using certificate-only auth (no client secret), just press Enter
-    when prompted for the secret and it will be skipped.
+    Authentication is by certificate.  Give the thumbprint of a certificate in
+    this account's store (Cert:\CurrentUser\My), or press Enter at that prompt
+    to use a PFX file at certs\spbackup.pfx instead.  Any client secret stored
+    by an earlier version is removed.
 
     The SMTP password (for the email report) is optional; pressing Enter at
     that prompt leaves any stored value unchanged.
@@ -66,23 +68,38 @@ if (-not $SmtpOnly) {
     }
 
     Write-Host ''
-    Write-Host 'Client Secret is optional if you have a certificate (.pfx) for auth.'
-    Write-Host 'Press Enter to skip if using certificate-only authentication.'
-    $Secret = Read-Secret 'Client Secret'
+    Write-Host 'Thumbprint of the certificate in this account''s store (Cert:\CurrentUser\My).'
+    Write-Host 'Press Enter to use a PFX file at certs\spbackup.pfx instead.'
+    $Thumbprint = (Read-Host 'Certificate thumbprint') -replace '[^0-9A-Fa-f]', ''
+
+    if ($Thumbprint) {
+        $cert = Get-Item -LiteralPath "Cert:\CurrentUser\My\$Thumbprint" -ErrorAction SilentlyContinue
+        if (-not $cert) {
+            Write-Host "ERROR: No certificate with thumbprint $Thumbprint in Cert:\CurrentUser\My." -ForegroundColor Red
+            Write-Host '       The store is per-user: create or import it as this account.' -ForegroundColor Red
+            exit 1
+        }
+        if (-not $cert.HasPrivateKey) {
+            Write-Host 'ERROR: That certificate has no private key.' -ForegroundColor Red
+            exit 1
+        }
+        Write-Host "Found: $($cert.Subject), expires $($cert.NotAfter.ToString('yyyy-MM-dd'))" -ForegroundColor Green
+    }
 
     Write-Host ''
     cmdkey /generic:"SPBackup:TenantId" /user:"spbackup" /pass:"$TenantId"
     cmdkey /generic:"SPBackup:ClientId" /user:"spbackup" /pass:"$ClientId"
-
-    if (-not [string]::IsNullOrWhiteSpace($Secret)) {
-        cmdkey /generic:"SPBackup:ClientSecret" /user:"spbackup" /pass:"$Secret"
-        $authMode = 'client_secret + certificate fallback'
+    if ($Thumbprint) {
+        cmdkey /generic:"SPBackup:CertThumbprint" /user:"spbackup" /pass:"$Thumbprint"
+        $authMode = 'certificate in the user store'
     } else {
-        # Remove any stale secret entry
-        cmdkey /delete:"SPBackup:ClientSecret" 2>$null
-        $authMode = 'certificate only'
+        cmdkey /delete:"SPBackup:CertThumbprint" 2>$null | Out-Null
+        $authMode = 'PFX file'
     }
-    $Secret = $null
+
+    # Client secrets are no longer used; remove one left by an earlier version.
+    cmdkey /delete:"SPBackup:ClientSecret" 2>$null | Out-Null
+    if ($LASTEXITCODE -eq 0) { Write-Host 'Removed the old client secret from Credential Manager.' -ForegroundColor Yellow }
 }
 
 # ── SMTP password ────────────────────────────────────────────────────────────
@@ -102,24 +119,22 @@ $SmtpPassword = $null
 Write-Host ''
 Write-Host 'Credentials stored in Windows Credential Manager.' -ForegroundColor Green
 if ($authMode) {
-    Write-Host "   Auth mode: $authMode"
-    Write-Host '   Targets:   SPBackup:TenantId, SPBackup:ClientId'
-    if ($authMode -like 'client*') {
-        Write-Host '              SPBackup:ClientSecret'
-    }
+    Write-Host "   Certificate: $authMode"
+    Write-Host '   Targets:     SPBackup:TenantId, SPBackup:ClientId'
+    if ($Thumbprint) { Write-Host '                SPBackup:CertThumbprint' }
 }
-Write-Host "   SMTP:      $(if ($smtpStored) { 'SPBackup:SmtpPassword stored' } else { 'unchanged' })"
+Write-Host "   SMTP:        $(if ($smtpStored) { 'SPBackup:SmtpPassword stored' } else { 'unchanged' })"
 Write-Host ''
 Write-Host 'To verify:   cmdkey /list:SPBackup:*'
 Write-Host ''
 Write-Host 'To remove all:'
 Write-Host '   cmdkey /delete:SPBackup:TenantId'
 Write-Host '   cmdkey /delete:SPBackup:ClientId'
-Write-Host '   cmdkey /delete:SPBackup:ClientSecret'
+Write-Host '   cmdkey /delete:SPBackup:CertThumbprint'
 Write-Host '   cmdkey /delete:SPBackup:SmtpPassword'
 Write-Host ''
 
-if ($authMode -eq 'certificate only') {
+if ($authMode -eq 'PFX file') {
     Write-Host 'REMINDER: Place your .pfx certificate at:' -ForegroundColor Yellow
     Write-Host '   <project-root>\certs\spbackup.pfx' -ForegroundColor Yellow
     Write-Host '   or set the CERT_PATH environment variable.' -ForegroundColor Yellow

@@ -31,10 +31,10 @@ ENV_FILE="${ENV_FILE:-/etc/spbackup/env}"
 if [[ -f "$ENV_FILE" ]]; then
     # shellcheck source=/dev/null
     source "$ENV_FILE"
-    export TENANT_ID CLIENT_ID CLIENT_SECRET SMTP_PASSWORD 2>/dev/null || true
+    export TENANT_ID CLIENT_ID CERT_PATH CERT_PASSWORD SMTP_PASSWORD 2>/dev/null || true
 else
     echo "WARNING: env file not found at $ENV_FILE" >&2
-    echo "Set TENANT_ID, CLIENT_ID, CLIENT_SECRET (and SMTP_PASSWORD) before running." >&2
+    echo "Set TENANT_ID and CLIENT_ID (and SMTP_PASSWORD) before running." >&2
 fi
 
 exec pwsh -NoProfile -NonInteractive -File "${SPBACKUP_DIR}/Run-Backups.ps1" -Headless

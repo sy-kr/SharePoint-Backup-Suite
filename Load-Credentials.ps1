@@ -13,7 +13,7 @@
     After execution, the following are set (if stored):
         $env:TENANT_ID
         $env:CLIENT_ID
-        $env:CLIENT_SECRET   (unset in cert-only mode)
+        $env:CERT_THUMBPRINT (unset if the certificate is a PFX file in certs/)
         $env:SMTP_PASSWORD   (unset if no SMTP password is stored)
 
 .EXAMPLE
@@ -74,7 +74,7 @@ public static class CredManager {
 
 $_tenantId     = [CredManager]::Read('SPBackup:TenantId')
 $_clientId     = [CredManager]::Read('SPBackup:ClientId')
-$_clientSecret = [CredManager]::Read('SPBackup:ClientSecret')   # may be $null for cert-only
+$_thumbprint   = [CredManager]::Read('SPBackup:CertThumbprint')  # may be $null (PFX file in certs/)
 $_smtpPassword = [CredManager]::Read('SPBackup:SmtpPassword')   # may be $null (no email auth)
 
 $_missing = @()
@@ -89,18 +89,8 @@ if ($_missing.Count -gt 0) {
 $env:TENANT_ID = $_tenantId
 $env:CLIENT_ID = $_clientId
 
-if ($_clientSecret) {
-    $env:CLIENT_SECRET = $_clientSecret
-    $_authMode = 'client_secret'
-} else {
-    # Leave CLIENT_SECRET unset — GraphAuth.ps1 will fall back to certificate
-    $_authMode = 'certificate'
-}
-
+if ($_thumbprint) { $env:CERT_THUMBPRINT = $_thumbprint }
 if ($_smtpPassword) { $env:SMTP_PASSWORD = $_smtpPassword }
 
 # Clean up variables — don't leak to caller's scope
-Remove-Variable -Name _tenantId, _clientId, _clientSecret, _smtpPassword, _missing -ErrorAction SilentlyContinue
-
-Write-Verbose "Loaded SPBackup credentials from Credential Manager (auth: $_authMode)"
-Remove-Variable -Name _authMode -ErrorAction SilentlyContinue
+Remove-Variable -Name _tenantId, _clientId, _thumbprint, _smtpPassword, _missing -ErrorAction SilentlyContinue

@@ -38,3 +38,5 @@ backup-config.psd1
 # ── Miscellaneous ──────────────────────────────────────
 prod_backup_prog.zip
 logs/
+# ── Deployment bundles ──────────────────────────────────────────────────
+spbackup-deploy*.zip

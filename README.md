@@ -42,22 +42,25 @@ pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/t
 | Feature | List Backup | Loop Backup | Library Backup |
 |---------|:-----------:|:-----------:|:--------------:|
 | Incremental sync (skip unchanged items) | ✅ | ✅ | ✅ |
-| Atomic writes (no partial files) | ✅ | ✅ | — |
+| Atomic writes (no partial files) | ✅ | ✅ | ✅ |
 | SHA-256 integrity verification | ✅ | ✅ | ✅ |
 | JSONL structured logging | ✅ | ✅ | ✅ |
-| Concurrency control (semaphore) | ✅ | ✅ | ✅ |
+| Parallel downloads | — | — | ✅ |
+| Resumes an interrupted run | — | — | ✅ |
+| Keeps previous versions and deleted files (180 days by default) | — | — | ✅ |
+| Follows folder renames and moves | — | — | ✅ |
+| Retries failed files on every later run | — | ✅ | ✅ |
 | Retry with exponential backoff | ✅ | ✅ | ✅ |
 | Dry-run mode | ✅ | ✅ | ✅ |
 | Delta query (hundreds of thousands of files) | — | — | ✅ |
 | Preserves folder structure | — | — | ✅ |
-| Per-file 3-retry with backoff | — | — | ✅ |
 | CSV export | ✅ | — | — |
 | List attachment download | ✅ | — | — |
 | HTML export | — | ✅ | — |
 | Markdown export (Python / Pandoc) | — | ✅ | — |
 | Raw `.loop` file download | — | ✅ | — |
 | Loop URL resolution (6 strategies) | — | ✅ | — |
-| Certificate-based SharePoint auth | ✅ | — | — |
+| Certificate authentication (no client secrets) | ✅ | ✅ | ✅ |
 
 ---
 
@@ -84,8 +87,10 @@ cd spbackup
 ```bash
 export TENANT_ID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
 export CLIENT_ID="xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx"
-export CLIENT_SECRET="your-client-secret"
 ```
+
+Authentication is by certificate; see [Certificate](#certificate) for creating
+one. On Linux a PFX at `certs/spbackup.pfx` is picked up automatically.
 
 ### 3. Run a backup
 
@@ -135,21 +140,46 @@ Grant these **Application** permissions and click **Grant admin consent**:
 | `Sites.Read.All` | Application | Site / list enumeration, Loop resolution, library drive enumeration |
 | `Files.Read.All` | Application | Loop page content download, document library file download |
 
-### SharePoint REST API (for list attachments only)
+`Files.Read.All` as an application permission can read every file in the
+tenant, including every OneDrive. If you only back up document libraries, grant
+`Sites.Selected` instead and give the app read access to each site you back up.
+(`library discover` needs `Sites.Read.All`, because `Sites.Selected` hides the
+list of sites.)
 
-List attachments require **certificate-based** authentication via the SharePoint REST API:
+List attachments are downloaded through the SharePoint REST API, which needs
+one more permission: **SharePoint** → `Sites.Read.All` (Application), with
+admin consent.
 
-1. Generate a certificate:
-   ```bash
-   openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 730 -nodes -subj "/CN=spbackup"
-   openssl pkcs12 -export -out certs/spbackup.pfx -inkey key.pem -in cert.pem -passout pass:
-   ```
+### Certificate
 
-2. Upload `cert.pem` to your app registration → **Certificates & secrets** → **Certificates** → **Upload certificate**
+The tools authenticate with a certificate only; client secrets are not used.
+Upload the public key (`.cer` / `.pem`) to the app registration under
+**Certificates & secrets** → **Certificates**.
 
-3. Grant the app **SharePoint** → `Sites.Read.All` (Application) permission + admin consent
+**Windows** — keep the certificate in the certificate store of the account
+that runs the backup, with a private key that cannot be exported. Nothing
+sensitive is left on disk. Run as that account:
 
-4. Place `spbackup.pfx` in the `certs/` directory (auto-discovered) or set `CERT_PATH`
+```powershell
+$c = New-SelfSignedCertificate -Subject 'CN=spbackup' -CertStoreLocation Cert:\CurrentUser\My `
+     -KeyExportPolicy NonExportable -KeySpec Signature -KeyLength 2048 -NotAfter (Get-Date).AddYears(2)
+Export-Certificate -Cert $c -FilePath .\spbackup.cer   # upload this to the app registration
+$c.Thumbprint                                          # give this to Setup-Credentials.ps1
+```
+
+Each server gets its own certificate; the app registration can hold several.
+
+**Linux** — a PFX file at `certs/spbackup.pfx` (or `CERT_PATH`), readable only
+by the backup user:
+
+```bash
+openssl req -x509 -newkey rsa:2048 -keyout key.pem -out cert.pem -days 730 -nodes -subj "/CN=spbackup"
+openssl pkcs12 -export -out certs/spbackup.pfx -inkey key.pem -in cert.pem -passout pass:
+rm key.pem          # cert.pem is the public key to upload
+chmod 600 certs/spbackup.pfx
+```
+
+The scheduled report warns when the certificate is within 30 days of expiry.
 
 ### SharePoint Embedded (for Loop workspaces)
 
@@ -277,9 +307,10 @@ pwsh ./spbackup.ps1 library <command> [options]
 
 | Command | Description |
 |---------|-------------|
-| `backup` | Download all files from a SharePoint document library |
+| `backup` | Mirror a document library to disk, keeping previous versions and deleted files |
 | `enumerate` | List all document libraries (drives) in a SharePoint site |
-| `verify` | Verify backup integrity against manifest |
+| `discover` | List every site and library the app can see; `--as-config` prints them as config jobs |
+| `verify` | Check every file exists with the recorded size, and re-hash them (`--sample <percent>` to spot-check) |
 | `diagnose` | Check auth, decode JWT, test Graph API + drive access |
 
 <details>
@@ -291,14 +322,29 @@ pwsh ./spbackup.ps1 library <command> [options]
 | `--library <name>` | Document library display name (required unless `--library-id` used) |
 | `--library-id <ID>` | Drive ID (alternative to `--library`) |
 | `--out <dir>` | Output directory (required) |
-| `--concurrency <N>` | Max parallel downloads (default: 4) |
+| `--concurrency <N>` | Parallel downloads, 1–16 (default: 4) |
+| `--retain-days <N>` | Days to keep archived versions and deleted files (default: 180; 0 = forever) |
 | `--since <ISO date>` | Only files modified after this date |
 | `--state <path>` | State file path (default: `<out>/.state.json`) |
-| `--force` | Re-download everything, ignoring state / delta |
-| `--dry-run` | Enumerate only, no downloads |
+| `--force` | Re-download everything |
+| `--dry-run` | Report what a run would do; write nothing |
 | `--verbose` | Human-readable console output |
 
 </details>
+
+**How it behaves:**
+
+- The first run lists the whole library and downloads it. Later runs ask
+  SharePoint only for what changed.
+- A run can be stopped at any point (Ctrl+C, reboot, crash). The next run
+  carries on; nothing already downloaded is fetched again.
+- When a file changes or is deleted on SharePoint, the copy that was in
+  `files/` moves to `archive/<run time>/`, at the same path. Archive folders
+  older than `--retain-days` are deleted at the end of each run.
+- A file that fails to download is retried at the start of every later run,
+  and the job exits 1 until it succeeds.
+- Renaming or moving a folder on SharePoint moves the local folder; nothing
+  is downloaded again.
 
 **Examples:**
 
@@ -314,9 +360,15 @@ pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/t
 pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/team" \
   --library-id "b!abc123..." --out ./backup/docs
 
-# Incremental backup (only changed files since last run)
+# See what a run would download, without writing anything
 pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/team" \
-  --library "Shared Documents" --out ./backup/docs
+  --library "Documents" --out ./backup/docs --dry-run
+
+# Spot-check 5% of the backed-up files against their recorded hashes
+pwsh ./spbackup.ps1 library verify --out ./backup/docs --sample 5
+
+# List every site and library in the tenant, as config job blocks
+pwsh ./spbackup.ps1 library discover --as-config
 ```
 
 ---
@@ -327,9 +379,9 @@ pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/t
 |----------|:--------:|-------------|
 | `TENANT_ID` | ✅ | Azure AD / Entra tenant ID |
 | `CLIENT_ID` | ✅ | App registration client ID |
-| `CLIENT_SECRET` | ✅ | App registration client secret |
-| `CERT_PATH` | — | Path to `.pfx` certificate (auto-discovered from `certs/`) |
-| `CERT_PASSWORD` | — | Certificate password (if any) |
+| `CERT_THUMBPRINT` | — | Thumbprint of a certificate in the current user's store (recommended on Windows) |
+| `CERT_PATH` | — | Path to a `.pfx` certificate (default: `certs/spbackup.pfx`) |
+| `CERT_PASSWORD` | — | Password for the `.pfx` (if any) |
 | `PYTHON` | — | Path to Python executable |
 | `PANDOC` | — | Path to Pandoc executable |
 | `SEARCH_REGION` | — | SharePoint region for search (e.g. `NAM`, `EUR`, `APC`) |
@@ -338,11 +390,11 @@ pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/t
 
 ## Incremental Backups
 
-All three tools track state in a `.state.json` file in the output directory:
+All three tools track state in the output directory:
 
-- **List backup** — tracks `lastModifiedDateTime` per list; skips re-export if unchanged
-- **Loop backup** — tracks `eTag` per item; skips re-export if unchanged, falls back to SHA-256 hash comparison
-- **Library backup** — tracks a `deltaLink` from the Graph delta API and per-file `eTag` values; only processes files reported as changed since the last delta query
+- **List backup** — `.state.json` holds `lastModifiedDateTime` per list; skips re-export if unchanged
+- **Loop backup** — `.state.json` holds an `eTag` per item; skips re-export if unchanged, falls back to SHA-256 hash comparison
+- **Library backup** — `index.jsonl` records every file backed up, and `.state.json` holds the position in SharePoint's change feed, so only changes since the last complete run are processed
 
 Use `--force` to re-export everything. Use `--since <ISO date>` to only process recently modified items.
 
@@ -356,7 +408,10 @@ pwsh ./spbackup.ps1 loop verify --out ./backup/loop
 pwsh ./spbackup.ps1 library verify --out ./backup/docs
 ```
 
-Reads `manifest.json` and checks all files against their stored SHA-256 hashes.
+List and Loop verify read `manifest.json` and check every file against its
+stored SHA-256. Library verify reads `index.jsonl`: every file must exist with
+the recorded size, and files are re-hashed (all of them, or `--sample <percent>`
+— a full re-hash of a multi-terabyte library takes days).
 
 | Exit Code | Meaning |
 |:---------:|---------|
@@ -393,6 +448,7 @@ Copy-Item backup-config.example.psd1 backup-config.psd1
 ```powershell
 @{
     BackupBase = 'D:\SharePointBackups'
+    RetainDays = 180      # library jobs: how long archived versions and deleted files are kept
 
     Smtp = @{
         Server = 'smtp.example.com'
@@ -422,7 +478,8 @@ The config file holds no secrets and is ignored by git. The script checks it
 before running anything and stops with a message naming the bad setting.
 
 Credentials come from environment variables: `TENANT_ID`, `CLIENT_ID`,
-`CLIENT_SECRET`, and `SMTP_PASSWORD` when `Smtp.User` is set.
+`CERT_THUMBPRINT` (or a PFX in `certs/`), and `SMTP_PASSWORD` when `Smtp.User`
+is set.
 
 - **Windows** — stored in Credential Manager by `Setup-Credentials.ps1`;
   schedule `Run-Backups.cmd`. See [docs/windows.md](docs/windows.md).
@@ -473,14 +530,19 @@ to `<BackupBase>/orchestrator-logs/`.
 
 ```
 <out>/
-├── Folder A/
-│   ├── document.docx               Preserves original folder structure
-│   └── Subfolder/
-│       └── report.pdf
-├── Folder B/
-│   └── spreadsheet.xlsx
-├── manifest.json                   Backup manifest with hashes
-├── .state.json                     Incremental sync state (delta link + eTags)
+├── files/                          The library as it is on SharePoint now
+│   ├── Folder A/
+│   │   ├── document.docx
+│   │   └── Subfolder/
+│   │       └── report.pdf
+│   └── Folder B/
+│       └── spreadsheet.xlsx
+├── archive/
+│   └── <run time>/                 What that run replaced or found deleted,
+│       └── Folder A/               at the path it had in files/
+│           └── document.docx
+├── index.jsonl                     One record per file and folder (id, eTag, size, SHA-256)
+├── .state.json                     Position in SharePoint's change feed
 └── logs/
     └── run-<timestamp>.log.jsonl   Structured log
 ```
@@ -534,7 +596,16 @@ Set `SEARCH_REGION` env var (e.g., `SEARCH_REGION=NAM`). Required for app-only s
 1. Run `library enumerate --url "..."` to confirm the drive exists and the library name matches exactly
 2. Run `library diagnose --url "..."` to check permissions
 3. If using `--since`, verify the date is not in the future
-4. After the first successful full backup, subsequent runs will use delta queries — if nothing changed, 0 downloads is expected
+4. After the first complete backup, later runs only fetch changes — if nothing changed, 0 downloads is expected
+</details>
+
+<details>
+<summary><strong>Library backup keeps reporting FAILED files</strong></summary>
+
+A file that cannot be downloaded is retried on every run and listed in the
+summary, marked `PERSISTENT FAILURE` after five runs. The error shown is
+SharePoint's own (for example, a file it has flagged as malware returns 403).
+Once the file is fixed or deleted on SharePoint, the next run clears it.
 </details>
 
 ---
@@ -548,9 +619,11 @@ backup-loop.ps1            Microsoft Loop backup script
 backup-library.ps1         SharePoint Document Library backup script
 lib/
 ├── Common.ps1             Shared helpers (logging, filesystem, state, CLI)
-├── GraphAuth.ps1          Graph & SharePoint token acquisition
-├── GraphApi.ps1           HTTP wrappers with retry / throttle
-└── SiteResolver.ps1       SharePoint site URL resolution
+├── GraphAuth.ps1          Certificate loading, Graph & SharePoint tokens
+├── GraphApi.ps1           HTTP wrappers with retry / throttle, hashing download
+├── SiteResolver.ps1       SharePoint site URL resolution
+├── LibrarySync.ps1        Library backup engine (index, change feed, archive)
+└── LibraryWorker.ps1      Per-file download work, run by the worker threads
 tools/
 ├── html_to_md.py          HTML → Markdown converter (Loop-specific)
 └── requirements.txt       Python dependencies
@@ -565,6 +638,7 @@ run-backups.sh             Linux launcher for cron / systemd
 docs/
 ├── windows.md             Task Scheduler & Credential Manager setup
 └── linux.md               Cron / systemd timer setup
+tests/                     pwsh tests/Test-LibrarySync.ps1, pwsh tests/Test-Auth.ps1
 ```
 
 ---

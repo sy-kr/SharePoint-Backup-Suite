@@ -17,6 +17,7 @@
 
 Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'   # progress bars slow every download
 
 # ─────────────────────────────────────────────────────────────────────────────
 # Load shared libraries
@@ -1136,7 +1137,6 @@ function Invoke-LoopBackupCommand {
     $exportRaw   = [bool]$Opts['raw-loop']
     $exportHtml  = if ($null -eq $Opts['html'] -and $null -eq $Opts['md']) { $true } else { [bool]$Opts['html'] }
     $exportMd    = if ($null -eq $Opts['html'] -and $null -eq $Opts['md']) { $true } else { [bool]$Opts['md'] }
-    $concurrency = [int]($Opts['concurrency'] ?? 4)
     $sinceDate   = $Opts['since']       ?? ''
     $statePath   = $Opts['state']       ?? (Join-Path $outDir '.state.json')
     $dryRun      = [bool]$Opts['dry-run']
@@ -1150,7 +1150,6 @@ function Invoke-LoopBackupCommand {
         $exportMd   = $true
     }
 
-    $script:Semaphore = [System.Threading.Semaphore]::new($concurrency, $concurrency)
 
     if (-not (Test-Path $outDir)) {
         New-Item -ItemType Directory -Path $outDir -Force | Out-Null
@@ -1162,7 +1161,7 @@ function Invoke-LoopBackupCommand {
     }
     $script:LogFilePath = Join-Path $logsDir "run-$($script:RunTimestamp).log.jsonl"
 
-    Write-LogJsonl -Level 'INFO' -Event 'backup_start' -Url $url -Message "Loop backup starting: mode=$mode, html=$exportHtml, md=$exportMd, raw=$exportRaw, concurrency=$concurrency"
+    Write-LogJsonl -Level 'INFO' -Event 'backup_start' -Url $url -Message "Loop backup starting: mode=$mode, html=$exportHtml, md=$exportMd, raw=$exportRaw"
 
     # Detect converters
     $script:PythonExe = Find-PythonExe
@@ -1522,36 +1521,10 @@ function Invoke-LoopDiagnoseCommand {
     Write-Host '=== Loop Backup Diagnostic ===' -ForegroundColor Cyan
     Write-Host ''
 
-    # 1) Env vars & auth method
-    Write-Host '1. Environment variables' -ForegroundColor Yellow
-    $tenantId     = $env:TENANT_ID
-    $clientId     = $env:CLIENT_ID
-    $clientSecret = $env:CLIENT_SECRET
-    Write-Host "   TENANT_ID:     $(if ($tenantId) { $tenantId } else { '(NOT SET)' })"
-    Write-Host "   CLIENT_ID:     $(if ($clientId) { $clientId } else { '(NOT SET)' })"
-    Write-Host "   CLIENT_SECRET: $(if ($clientSecret) { $clientSecret.Substring(0, [math]::Min(4, $clientSecret.Length)) + '***' + ' (' + $clientSecret.Length + ' chars)' } else { '(not set — will use certificate auth)' })"
+    # 1) Credentials
+    if (-not (Show-AuthDiagnostic)) { return }
     Write-Host "   SEARCH_REGION: $(if ($env:SEARCH_REGION) { $env:SEARCH_REGION } else { '(not set — needed for search with app-only auth)' })"
-
-    $cert = Find-Certificate
-    if ($cert) {
-        Write-Host "   CERT:          $($cert.Subject) (thumbprint=$($cert.Thumbprint))" -ForegroundColor Green
-        $cert.Dispose()
-    } elseif (-not $clientSecret) {
-        Write-Host '   CERT:          (not found)' -ForegroundColor Red
-    }
-
-    $authMethod = if ($clientSecret) { 'client_secret' } else { 'certificate' }
-    Write-Host "   Auth method:   $authMethod"
     Write-Host ''
-
-    if (-not $tenantId -or -not $clientId) {
-        Write-Host '   FAIL: TENANT_ID and CLIENT_ID are required.' -ForegroundColor Red
-        return
-    }
-    if (-not $clientSecret -and -not (Find-Certificate)) {
-        Write-Host '   FAIL: Neither CLIENT_SECRET nor a certificate is available.' -ForegroundColor Red
-        return
-    }
 
     # 2) Token
     Write-Host '2. Token acquisition' -ForegroundColor Yellow
@@ -1922,7 +1895,6 @@ BACKUP OPTIONS:
   --no-html             Disable HTML export
   --md                  Export Markdown (default: on)
   --no-md               Disable Markdown export
-  --concurrency <N>     Max parallel downloads (default: 4)
   --since <ISO date>    Only items modified after this date
   --state <path>        State file path (default: <out>/.state.json)
   --force               Re-export all items, ignoring state
@@ -1933,10 +1905,10 @@ ENVIRONMENT VARIABLES (required):
   TENANT_ID             Azure AD / Entra tenant ID
   CLIENT_ID             App registration client ID
 
-AUTHENTICATION (one of the following):
-  CLIENT_SECRET         App registration client secret
-  CERT_PATH             Path to .pfx certificate (auto-discovered from ./certs/)
-  CERT_PASSWORD         Certificate password (if any)
+CERTIFICATE (one of the following):
+  CERT_THUMBPRINT       Certificate in the current user's store (recommended on Windows)
+  CERT_PATH             Path to a .pfx file (default: ./certs/spbackup.pfx)
+  CERT_PASSWORD         Password for the .pfx (if any)
 
 OPTIONAL ENV VARS:
   PYTHON                Path to python executable

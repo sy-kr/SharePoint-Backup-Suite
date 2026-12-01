@@ -13,7 +13,7 @@
     backup-config.example.psd1 to get started.
 
     Credentials come from environment variables (TENANT_ID, CLIENT_ID,
-    CLIENT_SECRET, SMTP_PASSWORD).  On Windows, if TENANT_ID is not already
+    CERT_THUMBPRINT or CERT_PATH, SMTP_PASSWORD).  On Windows, if TENANT_ID is not already
     set, they are loaded from Credential Manager via Load-Credentials.ps1.
 
     By default (interactive), job output is streamed to both the console and
@@ -71,76 +71,75 @@ function Write-Console {
 function Get-JobFileChanges {
     <#
     .SYNOPSIS
-        Parse a job log for file-level activity (downloads, exports, deletions).
-        Requires --verbose on the backup job so [LEVEL] event lines are present.
+        Summarise what a job did, from the structured log each tool writes to
+        <out>/logs/run-*.log.jsonl.  Works without --verbose.
+    .PARAMETER Since
+        When the job started; only a log written after this is the job's own.
     .OUTPUTS
-        Ordered hashtable with Downloaded, Exported, Deleted (count), Failed lists.
+        Ordered hashtable: Downloaded, Exported and Failed (each with Count and
+        up to $MaxNames Names), and Deleted (a count).
     #>
     param(
-        [string]$JobLog,
-        [string]$Tool
+        [string]$OutDir,
+        [string]$Tool,
+        [datetime]$Since,
+        [int]$MaxNames = 25
     )
-    $changes = [ordered]@{
-        Downloaded = [System.Collections.Generic.List[string]]::new()
-        Exported   = [System.Collections.Generic.List[string]]::new()
-        Deleted    = 0
-        Failed     = [System.Collections.Generic.List[string]]::new()
+    $changes = [ordered]@{ Deleted = 0 }
+    foreach ($kind in 'Downloaded', 'Exported', 'Failed') {
+        $changes[$kind] = [pscustomobject]@{ Count = 0; Names = [System.Collections.Generic.List[string]]::new() }
     }
-    if (-not $JobLog -or -not (Test-Path -LiteralPath $JobLog)) { return $changes }
+    $note = {
+        param($list, [string]$name)
+        $list.Count++
+        if ($list.Names.Count -lt $MaxNames) { $list.Names.Add($name) }
+    }
 
     try {
-        switch ($Tool) {
-            'library' {
-                foreach ($line in [System.IO.File]::ReadLines($JobLog)) {
-                    if ($line -match '\] file_downloaded - Downloaded: (.+) \(\d+ bytes\)') {
-                        $changes.Downloaded.Add($Matches[1])
-                    }
-                    elseif ($line -match '\] delta_deletions - (\d+) file') {
-                        $changes.Deleted += [int]$Matches[1]
-                    }
-                    elseif ($line -match '\] file_download_deleted - Skipping \(deleted.+?\): (.+)') {
-                        $changes.Deleted++
-                    }
-                    # \u2014 is the em dash in the log message; escaped so this
-                    # file stays ASCII and survives being re-saved in any encoding.
-                    elseif ($line -match '\] file_download_fail - .+?: (.+?) \u2014') {
-                        $changes.Failed.Add($Matches[1])
-                    }
-                }
+        $log = Get-ChildItem -LiteralPath (Join-Path $OutDir 'logs') -Filter 'run-*.log.jsonl' -ErrorAction Stop |
+               Where-Object { $_.LastWriteTime -ge $Since } | Sort-Object LastWriteTime | Select-Object -Last 1
+        if (-not $log) { return $changes }
+
+        $failedNames    = [System.Collections.Generic.HashSet[string]]::new()
+        $lastExportName = '(unknown)'
+        foreach ($line in [System.IO.File]::ReadLines($log.FullName)) {
+            if ($line -notmatch '"event":"([a-z_]+)"') { continue }
+            $event = $Matches[1]
+            # A big first run logs millions of downloads: once the list of names
+            # is full, count them without parsing each line.
+            if ($event -eq 'file_downloaded' -and $changes.Downloaded.Names.Count -ge $MaxNames) {
+                $changes.Downloaded.Count++
+                continue
             }
-            'loop' {
-                $lastExportName = ''
-                foreach ($line in [System.IO.File]::ReadLines($JobLog)) {
-                    if ($line -match '\] export_start - Exporting: (.+)') {
-                        $lastExportName = $Matches[1].Trim()
-                    }
-                    elseif ($line -match '\] export_complete - Done: (.+)') {
-                        $changes.Exported.Add($Matches[1].Trim())
-                    }
-                    elseif ($line -match '\] export_(meta|loop|html|md)_fail - ' -or $line -match '\] export_item_error - ') {
-                        $failName = if ($lastExportName) { $lastExportName } else { '(unknown)' }
-                        if (-not $changes.Failed.Contains($failName)) {
-                            $changes.Failed.Add($failName)
-                        }
-                    }
+            if ($event -notmatch '^(file_downloaded|file_removed|folder_removed|file_download_fail|export_start|export_complete|export_(meta|loop|html|md)_fail|export_item_error|download_attachment_success|items_fetched)$') { continue }
+            $message = ($line | ConvertFrom-Json).message
+
+            switch -Regex ($event) {
+                '^file_downloaded$' {
+                    & $note $changes.Downloaded ($message -replace '^Downloaded: ' -replace ' \(\d+ bytes\)$')
                 }
-            }
-            'list' {
-                foreach ($line in [System.IO.File]::ReadLines($JobLog)) {
-                    if ($line -match '\] download_attachment_success - Downloaded: (.+)') {
-                        $changes.Downloaded.Add($Matches[1].Trim())
-                    }
-                    elseif ($line -match '\] items_fetched - Found (\d+) items') {
-                        $count = [int]$Matches[1]
-                        if ($count -gt 0) {
-                            $changes.Exported.Add("$count list item(s) exported to CSV")
-                        }
+                '^file_removed$'   { $changes.Deleted++ }
+                '^folder_removed$' { if ($message -match '\((\d+) file\(s\)\)$') { $changes.Deleted += [int]$Matches[1] } }
+                # \u2014 is the em dash in the log message; escaped so this file
+                # stays ASCII and survives being re-saved in any encoding.
+                '^file_download_fail$' {
+                    & $note $changes.Failed ($message -replace '^Failed: ' -replace ' \u2014 .*$')
+                }
+                '^export_start$'    { $lastExportName = ($message -replace '^Exporting: ').Trim() }
+                '^export_complete$' { & $note $changes.Exported ($message -replace '^Done: ').Trim() }
+                '^export_((meta|loop|html|md)_fail|item_error)$' {
+                    if ($failedNames.Add($lastExportName)) { & $note $changes.Failed $lastExportName }
+                }
+                '^download_attachment_success$' { & $note $changes.Downloaded ($message -replace '^Downloaded: ').Trim() }
+                '^items_fetched$' {
+                    if ($message -match 'Found (\d+) items' -and [int]$Matches[1] -gt 0) {
+                        & $note $changes.Exported "$($Matches[1]) list item(s) exported to CSV"
                     }
                 }
             }
         }
     } catch {
-        # Non-fatal - changes section will be empty
+        # Non-fatal - the report simply has no (or a partial) changes section
     }
     return $changes
 }
@@ -148,44 +147,25 @@ function Get-JobFileChanges {
 function Format-FileChangeLines {
     <#
     .SYNOPSIS
-        Render file-change info as report lines.  Returns nothing if no activity.
+        Render Get-JobFileChanges output as report lines.  Returns nothing if no activity.
     #>
-    param([System.Collections.Specialized.OrderedDictionary]$Changes, [int]$MaxItems = 25)
+    param([System.Collections.Specialized.OrderedDictionary]$Changes)
     $lines = [System.Collections.Generic.List[string]]::new()
-    $hasAny = ($Changes.Downloaded.Count + $Changes.Exported.Count + $Changes.Failed.Count + $Changes.Deleted) -gt 0
-    if (-not $hasAny) { return $lines }
-
-    if ($Changes.Downloaded.Count -gt 0) {
-        $lines.Add("      Downloaded ($($Changes.Downloaded.Count)):")
-        $shown = [math]::Min($Changes.Downloaded.Count, $MaxItems)
-        for ($i = 0; $i -lt $shown; $i++) {
-            $lines.Add("        - $($Changes.Downloaded[$i])")
-        }
-        if ($Changes.Downloaded.Count -gt $MaxItems) {
-            $lines.Add("        ... and $($Changes.Downloaded.Count - $MaxItems) more")
-        }
-    }
-    if ($Changes.Exported.Count -gt 0) {
-        $lines.Add("      Exported ($($Changes.Exported.Count)):")
-        $shown = [math]::Min($Changes.Exported.Count, $MaxItems)
-        for ($i = 0; $i -lt $shown; $i++) {
-            $lines.Add("        - $($Changes.Exported[$i])")
-        }
-        if ($Changes.Exported.Count -gt $MaxItems) {
-            $lines.Add("        ... and $($Changes.Exported.Count - $MaxItems) more")
-        }
+    foreach ($kind in 'Downloaded', 'Exported') {
+        $list = $Changes[$kind]
+        if ($list.Count -eq 0) { continue }
+        $lines.Add("      $kind ($($list.Count)):")
+        foreach ($name in $list.Names) { $lines.Add("        - $name") }
+        if ($list.Count -gt $list.Names.Count) { $lines.Add("        ... and $($list.Count - $list.Names.Count) more") }
     }
     if ($Changes.Deleted -gt 0) {
         $lines.Add("      Deleted on SharePoint: $($Changes.Deleted)")
     }
     if ($Changes.Failed.Count -gt 0) {
         $lines.Add("      Failed ($($Changes.Failed.Count)):")
-        $shown = [math]::Min($Changes.Failed.Count, $MaxItems)
-        for ($i = 0; $i -lt $shown; $i++) {
-            $lines.Add("        - $($Changes.Failed[$i])")
-        }
-        if ($Changes.Failed.Count -gt $MaxItems) {
-            $lines.Add("        ... and $($Changes.Failed.Count - $MaxItems) more")
+        foreach ($name in $Changes.Failed.Names) { $lines.Add("        - $name") }
+        if ($Changes.Failed.Count -gt $Changes.Failed.Names.Count) {
+            $lines.Add("        ... and $($Changes.Failed.Count - $Changes.Failed.Names.Count) more")
         }
     }
     return $lines
@@ -200,8 +180,9 @@ function Read-BackupConfig {
         Load and validate the .psd1 config file.  Throws a message naming the
         offending setting, so mistakes surface before any job runs.
     .OUTPUTS
-        Hashtable with BackupBase (string), Jobs (hashtable[]) and Smtp
-        (hashtable with defaults applied, or $null when email is disabled).
+        Hashtable with BackupBase (string), RetainDays (int, or $null for the
+        tool's default), Jobs (hashtable[]) and Smtp (hashtable with defaults
+        applied, or $null when email is disabled).
     #>
     param([string]$Path)
 
@@ -210,12 +191,17 @@ function Read-BackupConfig {
     }
     $cfg = Import-PowerShellDataFile -LiteralPath $Path
 
-    $unknown = @($cfg.Keys | Where-Object { $_ -notin 'BackupBase', 'Smtp', 'Jobs' })
+    $unknown = @($cfg.Keys | Where-Object { $_ -notin 'BackupBase', 'RetainDays', 'Smtp', 'Jobs' })
     if ($unknown) { throw "Config: unknown setting(s): $($unknown -join ', ')" }
 
     $backupBase = $cfg['BackupBase']
     if ($backupBase -isnot [string] -or [string]::IsNullOrWhiteSpace($backupBase)) {
         throw 'Config: BackupBase must be a non-empty path.'
+    }
+
+    $retainDays = $cfg['RetainDays']
+    if ($null -ne $retainDays -and ($retainDays -isnot [int] -or $retainDays -lt 0)) {
+        throw 'Config: RetainDays must be a whole number of days (0 = keep forever).'
     }
 
     if (-not $cfg['Jobs']) { throw 'Config: Jobs must contain at least one job.' }
@@ -261,20 +247,29 @@ function Read-BackupConfig {
         }
     }
 
-    return @{ BackupBase = $backupBase; Jobs = $jobs; Smtp = $smtp }
+    return @{ BackupBase = $backupBase; RetainDays = $retainDays; Jobs = $jobs; Smtp = $smtp }
+}
+
+function Get-JobOutDir {
+    <# A job's output directory: Out is relative to BackupBase (Combine also accepts an absolute Out). #>
+    param([hashtable]$Job, [string]$BackupBase)
+    return [System.IO.Path]::Combine($BackupBase, $Job.Out)
 }
 
 function Get-JobArguments {
     <# Turn one config job into the argument list for spbackup.ps1. #>
-    param([hashtable]$Job, [string]$BackupBase)
+    param([hashtable]$Job, [hashtable]$Config)
 
     $jobArgs = @($Job.Tool, 'backup', '--url', $Job.Url)
     if ($Job['Library']) { $jobArgs += '--library', $Job.Library }
     if ($Job['List'])    { $jobArgs += '--list', $Job.List }
-    # Out is relative to BackupBase; Combine also accepts an absolute Out.
-    $jobArgs += '--out', [System.IO.Path]::Combine($BackupBase, $Job.Out)
-    if ($Job['Args'])    { $jobArgs += @($Job.Args) }
-    return $jobArgs
+    $jobArgs += '--out', (Get-JobOutDir -Job $Job -BackupBase $Config.BackupBase)
+    $extra = @($Job['Args'] | Where-Object { $_ })
+    # Retention applies to library backups; a job's own --retain-days wins.
+    if ($Job.Tool -eq 'library' -and $null -ne $Config.RetainDays -and '--retain-days' -notin $extra) {
+        $jobArgs += '--retain-days', [string]$Config.RetainDays
+    }
+    return $jobArgs + $extra
 }
 
 function Send-ReportEmail {
@@ -330,6 +325,13 @@ if ($IsWindows -and -not $env:TENANT_ID) {
 $smtpPassword = $env:SMTP_PASSWORD
 $env:SMTP_PASSWORD = $null
 
+# Check the signing certificate once, up front: a problem (or an approaching
+# expiry) goes at the top of the report instead of being buried in every job.
+$script:ProjectRoot = $PSScriptRoot   # where the libraries look for certs/
+. (Join-Path $PSScriptRoot 'lib' 'Common.ps1')
+. (Join-Path $PSScriptRoot 'lib' 'GraphAuth.ps1')
+$certNotice = try { Get-CertificateExpiryNotice } catch { "Certificate problem: $($_.Exception.Message)" }
+
 $spbackupScript = Join-Path $PSScriptRoot 'spbackup.ps1'
 if (-not (Test-Path $spbackupScript)) {
     Write-Error "spbackup.ps1 not found at $spbackupScript"
@@ -368,7 +370,7 @@ foreach ($job in $Jobs) {
 
     Write-Console "[$dateStr] Starting: $label" -ForegroundColor Cyan
 
-    $fullArgs = Get-JobArguments -Job $job -BackupBase $BackupBase
+    $fullArgs = Get-JobArguments -Job $job -Config $cfg
 
     # Capture all output streams to a per-job log file.  In interactive mode
     # (default) Tee-Object also streams to the console so --verbose output is
@@ -430,7 +432,7 @@ foreach ($job in $Jobs) {
             [array]$tailLines = @(Get-Content -LiteralPath $jobLog -Tail 30 |
                                   Where-Object { $_.Trim() -ne '' })
             if ($tailLines.Count -gt 0) {
-                $bcLine = @($tailLines | Where-Object { $_ -match 'Backup complete:' }) |
+                $bcLine = @($tailLines | Where-Object { $_ -match 'Backup (complete|incomplete):' }) |
                           Select-Object -Last 1
                 $result.Summary = if ($bcLine) { $bcLine.Trim() } else { $tailLines[-1].Trim() }
             }
@@ -439,8 +441,8 @@ foreach ($job in $Jobs) {
         $result.Summary = '(could not parse output)'
     }
 
-    # Extract file-level changes from job log (best-effort, non-fatal)
-    $result.Changes = Get-JobFileChanges -JobLog $jobLog -Tool $tool
+    # File-level changes, from the tool's own structured log (best-effort, non-fatal)
+    $result.Changes = Get-JobFileChanges -OutDir (Get-JobOutDir -Job $job -BackupBase $BackupBase) -Tool $tool -Since $jobStart
 }
 
 $runEnd      = Get-Date
@@ -457,6 +459,10 @@ $reportLines = [System.Collections.Generic.List[string]]::new()
 $reportLines.Add("SharePoint Backup Report - $hostName - $dateStr")
 $reportLines.Add("=" * 60)
 $reportLines.Add('')
+if ($certNotice) {
+    $reportLines.Add("NOTICE: $certNotice")
+    $reportLines.Add('')
+}
 $reportLines.Add("Overall:    $overallStatus")
 $reportLines.Add("Jobs:       $($results.Count) total, $successCount succeeded, $failCount failed")
 $reportLines.Add("Total time: $totalTime")
@@ -477,7 +483,7 @@ foreach ($r in $results) {
     }
     $reportLines.Add("    Log:      $($r.JobLog)")
 
-    # File-level changes (only when --verbose is in the job args)
+    # File-level changes
     if ($r.Changes) {
         [array]$changeLines = @(Format-FileChangeLines -Changes $r.Changes)
         if ($changeLines.Count -gt 0) {

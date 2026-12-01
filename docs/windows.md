@@ -12,9 +12,24 @@
 
 ## Credentials
 
-Credentials are stored in **Windows Credential Manager** — encrypted with DPAPI
-and tied to your user account. Run the setup **once**, interactively, as the
-**same user account** that will run the scheduled task:
+Authentication is by certificate. Do all of this **as the account that will
+run the scheduled task**: both the certificate store and Credential Manager
+are per-user.
+
+### 1. Create the certificate
+
+```powershell
+$c = New-SelfSignedCertificate -Subject 'CN=spbackup' -CertStoreLocation Cert:\CurrentUser\My `
+     -KeyExportPolicy NonExportable -KeySpec Signature -KeyLength 2048 -NotAfter (Get-Date).AddYears(2)
+Export-Certificate -Cert $c -FilePath .\spbackup.cer
+$c.Thumbprint
+```
+
+Upload `spbackup.cer` to the app registration (**Certificates & secrets** →
+**Certificates**). The private key stays in the store and cannot be exported,
+so each server needs its own certificate.
+
+### 2. Store the settings
 
 ```powershell
 pwsh .\Setup-Credentials.ps1
@@ -24,18 +39,15 @@ pwsh .\Setup-Credentials.ps1
 |-------|-----------|-------|
 | Tenant ID | Yes | Entra tenant GUID |
 | Client ID | Yes | App registration client GUID |
-| Client Secret | No | Press Enter to skip (and remove) if using certificate-only auth |
+| Certificate thumbprint | No | From step 1. Press Enter to use a PFX file at `certs\spbackup.pfx` instead |
 | SMTP password | No | Needed when `Smtp.User` is set; press Enter to leave unchanged |
 
-To set or change only the SMTP password:
+Setup removes any client secret stored by an earlier version; secrets are no
+longer used. To set or change only the SMTP password:
 
 ```powershell
 pwsh .\Setup-Credentials.ps1 -SmtpOnly
 ```
-
-Without a client secret, authentication falls back to the certificate at
-`certs\spbackup.pfx` (or `CERT_PATH`). List attachments always use the
-certificate.
 
 ```cmd
 REM Verify
@@ -44,9 +56,13 @@ cmdkey /list:SPBackup:*
 REM Remove
 cmdkey /delete:SPBackup:TenantId
 cmdkey /delete:SPBackup:ClientId
-cmdkey /delete:SPBackup:ClientSecret
+cmdkey /delete:SPBackup:CertThumbprint
 cmdkey /delete:SPBackup:SmtpPassword
 ```
+
+Check it all works with `pwsh .\spbackup.ps1 library diagnose`, which shows
+the certificate in use and when it expires. The emailed report warns when it
+is within 30 days of expiry.
 
 ---
 

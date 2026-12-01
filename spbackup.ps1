@@ -56,6 +56,7 @@ LOOP COMMANDS:
 LIBRARY COMMANDS:
   pwsh ./spbackup.ps1 library backup    --url <URL> --library <name> --out <dir> [options]
   pwsh ./spbackup.ps1 library enumerate --url <URL>
+  pwsh ./spbackup.ps1 library discover  [--as-config]
   pwsh ./spbackup.ps1 library verify    --out <dir>
   pwsh ./spbackup.ps1 library diagnose  [--url <URL>]
 
@@ -63,10 +64,10 @@ ENVIRONMENT VARIABLES (required):
   TENANT_ID             Azure AD / Entra tenant ID
   CLIENT_ID             App registration client ID
 
-AUTHENTICATION (one of the following):
-  CLIENT_SECRET         App registration client secret
-  CERT_PATH             Path to .pfx certificate (auto-discovered from ./certs/)
-  CERT_PASSWORD         Certificate password (if any)
+CERTIFICATE (one of the following):
+  CERT_THUMBPRINT       Certificate in the current user's store (recommended on Windows)
+  CERT_PATH             Path to a .pfx file (default: ./certs/spbackup.pfx)
+  CERT_PASSWORD         Password for the .pfx (if any)
 
 See the individual tool help for full options:
   pwsh ./spbackup.ps1 list help
