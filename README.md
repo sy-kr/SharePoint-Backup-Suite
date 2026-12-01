@@ -78,7 +78,7 @@ pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/t
 ### 1. Clone & navigate
 
 ```bash
-git clone <repo-url> spbackup
+git clone https://github.com/sy-kr/unified_sharepoint_backup.git spbackup
 cd spbackup
 ```
 
@@ -573,7 +573,7 @@ Admin consent has not been granted. In Azure Portal → App registrations → AP
 <details>
 <summary><strong>List attachments not downloading</strong></summary>
 
-Attachments require certificate-based SharePoint REST API auth. Run `diagnose` to check. See [SharePoint REST API setup](#sharepoint-rest-api-for-list-attachments-only).
+Attachments require certificate-based SharePoint REST API auth. Run `diagnose` to check. See [SharePoint REST API setup](#microsoft-graph-api-permissions).
 </details>
 
 <details>
@@ -646,4 +646,7 @@ tests/                     pwsh tests/Test-LibrarySync.ps1, pwsh tests/Test-Auth
 
 ## License
 
-MIT
+[GNU Affero General Public License v3.0](LICENSE). You may use, modify and
+redistribute this software, including commercially, provided that modified
+versions you distribute or offer as a network service are released under the
+same licence.
