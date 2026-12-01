@@ -326,6 +326,16 @@ function Parse-Arguments {
 # ─────────────────────────────────────────────────────────────────────────────
 # Shared diagnostic helpers
 # ─────────────────────────────────────────────────────────────────────────────
+function Get-TokenClaims {
+    <# Decode a JWT's payload (no signature check).  Returns the claims object, or $null if it is not a JWT. #>
+    param([string]$Token)
+    $parts = $Token.Split('.')
+    if ($parts.Count -lt 2) { return $null }
+    $payload = $parts[1].Replace('-', '+').Replace('_', '/')
+    $payload += '=' * ((4 - ($payload.Length % 4)) % 4)
+    return [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json
+}
+
 function Show-TokenDiagnostic {
     <#
     .SYNOPSIS
@@ -336,13 +346,8 @@ function Show-TokenDiagnostic {
     param([string]$Token)
 
     try {
-        $parts = $Token.Split('.')
-        if ($parts.Count -lt 2) { return $null }
-        $payload = $parts[1]
-        $padLen = (4 - ($payload.Length % 4)) % 4
-        $payload = $payload.Replace('-', '+').Replace('_', '/') + ('=' * $padLen)
-        $decoded = [System.Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload))
-        $claims = $decoded | ConvertFrom-Json
+        $claims = Get-TokenClaims -Token $Token
+        if (-not $claims) { return $null }
 
         $aud   = Get-SafeProp $claims 'aud'
         $iss   = Get-SafeProp $claims 'iss'

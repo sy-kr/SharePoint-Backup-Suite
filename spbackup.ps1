@@ -60,8 +60,11 @@ LIBRARY COMMANDS:
   pwsh ./spbackup.ps1 library verify    --out <dir>
   pwsh ./spbackup.ps1 library diagnose  [--url <URL>]
 
-ENVIRONMENT VARIABLES (required):
-  TENANT_ID             Azure AD / Entra tenant ID
+CREDENTIALS:
+  On Windows, run Setup.ps1 once; they are then read from Credential Manager.
+  Otherwise (or to override), set these environment variables:
+
+  TENANT_ID             Entra tenant ID
   CLIENT_ID             App registration client ID
 
 CERTIFICATE (one of the following):
@@ -80,6 +83,13 @@ See the individual tool help for full options:
 if ($args.Count -eq 0) {
     Show-MainUsage
     exit 1
+}
+
+# On Windows the credentials normally live in Credential Manager (Setup.ps1);
+# environment variables, when set, take precedence.
+if ($IsWindows -and -not $env:TENANT_ID) {
+    . (Join-Path $PSScriptRoot 'Load-Credentials.ps1') -AllowMissing
+    $env:SMTP_PASSWORD = $null   # only the orchestrator sends email
 }
 
 $tool = $args[0].ToLower()

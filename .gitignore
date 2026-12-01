@@ -31,6 +31,7 @@ Run-Backups_Internal*
 # ── Local orchestrator config ───────────────────────────────────────────
 backup-config.psd1
 backup-config-*.psd1
+spbackup-task.xml
 
 # ── Environment files with secrets ──────────────────────────────────────
 .env

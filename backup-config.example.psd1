@@ -1,8 +1,9 @@
 # Configuration for Run-Backups.ps1.
 #
-# Copy this file to backup-config.psd1 (next to Run-Backups.ps1) and edit it.
+# On Windows, Setup.cmd creates backup-config.psd1 for you.  Otherwise copy
+# this file to backup-config.psd1 (next to Run-Backups.ps1) and edit it.
 # It holds no secrets: the SMTP password and the certificate reference come
-# from Windows Credential Manager (Setup-Credentials.ps1) or environment variables.
+# from Windows Credential Manager (Setup.ps1) or environment variables.
 @{
     # Root output directory.  Each job writes to its own 'Out' folder below it;
     # reports and per-job logs go to <BackupBase>/orchestrator-logs.

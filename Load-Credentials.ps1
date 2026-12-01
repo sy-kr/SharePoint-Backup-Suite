@@ -5,7 +5,7 @@
 
 .DESCRIPTION
     Uses the Win32 CredRead API (P/Invoke, no external modules) to read
-    Generic credentials stored by Setup-Credentials.ps1.
+    Generic credentials stored by Setup.ps1.
 
     Dot-source this from Run-Backups.ps1 before calling spbackup.ps1:
         . "$PSScriptRoot\Load-Credentials.ps1"
@@ -16,9 +16,14 @@
         $env:CERT_THUMBPRINT (unset if the certificate is a PFX file in certs/)
         $env:SMTP_PASSWORD   (unset if no SMTP password is stored)
 
+.PARAMETER AllowMissing
+    Set whatever is stored and carry on, instead of stopping when the tenant
+    or client ID is missing.
+
 .EXAMPLE
     . .\Load-Credentials.ps1
 #>
+param([switch]$AllowMissing)
 
 # ── P/Invoke for CredRead (no external modules needed) ───────────────────────
 
@@ -30,6 +35,9 @@ using System.Runtime.InteropServices;
 public static class CredManager {
     [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
     private static extern bool CredReadW(string target, int type, int flags, out IntPtr credential);
+
+    [DllImport("advapi32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+    private static extern bool CredWriteW([In] ref CREDENTIAL credential, int flags);
 
     [DllImport("advapi32.dll")]
     private static extern void CredFree(IntPtr credential);
@@ -66,6 +74,27 @@ public static class CredManager {
             CredFree(credPtr);
         }
     }
+
+    /// <summary>Create or replace a Generic credential.  Used by Setup.ps1; unlike
+    /// cmdkey, the value never appears on a command line.</summary>
+    public static void Write(string target, string secret) {
+        byte[] blob = System.Text.Encoding.Unicode.GetBytes(secret);
+        CREDENTIAL cred = new CREDENTIAL();
+        cred.Type               = 1;   // CRED_TYPE_GENERIC
+        cred.Persist            = 2;   // CRED_PERSIST_LOCAL_MACHINE: this user, this machine, all logon sessions
+        cred.TargetName         = target;
+        cred.UserName           = "spbackup";
+        cred.CredentialBlobSize = blob.Length;
+        cred.CredentialBlob     = Marshal.AllocHGlobal(blob.Length);
+        try {
+            Marshal.Copy(blob, 0, cred.CredentialBlob, blob.Length);
+            if (!CredWriteW(ref cred, 0))
+                throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error());
+        } finally {
+            Marshal.FreeHGlobal(cred.CredentialBlob);
+            Array.Clear(blob, 0, blob.Length);
+        }
+    }
 }
 "@
 }
@@ -81,13 +110,13 @@ $_missing = @()
 if (-not $_tenantId) { $_missing += 'SPBackup:TenantId' }
 if (-not $_clientId) { $_missing += 'SPBackup:ClientId' }
 
-if ($_missing.Count -gt 0) {
-    Write-Error ("Missing credentials in Credential Manager: {0}`nRun Setup-Credentials.ps1 first." -f ($_missing -join ', '))
+if ($_missing.Count -gt 0 -and -not $AllowMissing) {
+    Write-Error ("Missing credentials in Credential Manager: {0}`nRun Setup.ps1 first, as this account." -f ($_missing -join ', '))
     exit 1
 }
 
-$env:TENANT_ID = $_tenantId
-$env:CLIENT_ID = $_clientId
+if ($_tenantId) { $env:TENANT_ID = $_tenantId }
+if ($_clientId) { $env:CLIENT_ID = $_clientId }
 
 if ($_thumbprint) { $env:CERT_THUMBPRINT = $_thumbprint }
 if ($_smtpPassword) { $env:SMTP_PASSWORD = $_smtpPassword }

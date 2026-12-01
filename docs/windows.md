@@ -1,117 +1,112 @@
-# Windows: Credentials & Task Scheduler
+# Windows: Setup, Credentials & Task Scheduler
 
 ## Quick start
 
-1. **Configure** — copy `backup-config.example.psd1` to `backup-config.psd1`
-   and edit it (see [Scheduling](../README.md#scheduling) in the main README)
-2. **Store credentials** (one-time) — `pwsh .\Setup-Credentials.ps1`
-3. **Test interactively** — `pwsh .\Run-Backups.ps1`
-4. **Schedule** — create a Task Scheduler task that runs `Run-Backups.cmd`
+1. Install [PowerShell 7](https://aka.ms/powershell-release?tag=stable).
+2. Extract the repository to a folder such as `C:\spbackup`.
+3. Log on **as the account that will run the backups** and double-click
+   `Setup.cmd` (or run `pwsh -ExecutionPolicy Bypass -File .\Setup.ps1`).
+4. When Setup asks for them, add your jobs to `backup-config.psd1`, then run
+   Setup again to test them and create the scheduled task.
+
+Setup needs no administrator rights, and can be stopped and run again at any
+time: each step shows what is already in place and keeps it unless you choose
+otherwise.
 
 ---
 
-## Credentials
+## What Setup does
 
-Authentication is by certificate. Do all of this **as the account that will
-run the scheduled task**: both the certificate store and Credential Manager
-are per-user.
+| Step | What happens |
+|------|--------------|
+| 1. Certificate | Creates a certificate in the account's certificate store, with a private key that cannot be exported, and writes its public half to `certs\spbackup-<server>.cer` |
+| 2. App registration | Shows how to create the app registration, upload the `.cer` and grant permissions; asks for the tenant and client IDs; then signs in and checks the permissions, as often as it takes |
+| 3. Backup folder and email | Creates `backup-config.psd1` (output folder, optional SMTP settings), stores the SMTP password, sends a test email |
+| 4. Jobs | Stops here until `backup-config.psd1` has at least one job |
+| 5. Dry run | Runs every job with `--dry-run`: each signs in and lists what it would back up |
+| 6. Schedule | Asks for the days and start time and creates the Task Scheduler task |
 
-### 1. Create the certificate
+Each server needs its own certificate (the key cannot leave the server), but
+they can all share one app registration: run Setup on the next server and
+upload its `.cer` to the same registration.
 
-```powershell
-$c = New-SelfSignedCertificate -Subject 'CN=spbackup' -CertStoreLocation Cert:\CurrentUser\My `
-     -KeyExportPolicy NonExportable -KeySpec Signature -KeyLength 2048 -NotAfter (Get-Date).AddYears(2)
-Export-Certificate -Cert $c -FilePath .\spbackup.cer
-$c.Thumbprint
-```
+To renew a certificate, run Setup, answer **n** to "Keep using this
+certificate?", and upload the new `.cer`. The emailed report warns when the
+certificate is within 30 days of expiry.
 
-Upload `spbackup.cer` to the app registration (**Certificates & secrets** →
-**Certificates**). The private key stays in the store and cannot be exported,
-so each server needs its own certificate.
+---
 
-### 2. Store the settings
+## Where the settings live
 
-```powershell
-pwsh .\Setup-Credentials.ps1
-```
+Everything is per-user, which is why Setup and the scheduled task must use the
+same account.
 
-| Value | Required? | Notes |
-|-------|-----------|-------|
-| Tenant ID | Yes | Entra tenant GUID |
-| Client ID | Yes | App registration client GUID |
-| Certificate thumbprint | No | From step 1. Press Enter to use a PFX file at `certs\spbackup.pfx` instead |
-| SMTP password | No | Needed when `Smtp.User` is set; press Enter to leave unchanged |
-
-Setup removes any client secret stored by an earlier version; secrets are no
-longer used. To set or change only the SMTP password:
-
-```powershell
-pwsh .\Setup-Credentials.ps1 -SmtpOnly
-```
+| Setting | Stored in |
+|---------|-----------|
+| Certificate and private key | `Cert:\CurrentUser\My` |
+| Tenant ID, client ID, certificate thumbprint, SMTP password | Credential Manager, as `SPBackup:TenantId`, `SPBackup:ClientId`, `SPBackup:CertThumbprint`, `SPBackup:SmtpPassword` |
+| Output folder, SMTP server, jobs | `backup-config.psd1` (no secrets) |
 
 ```cmd
-REM Verify
+REM List what is stored
 cmdkey /list:SPBackup:*
 
-REM Remove
-cmdkey /delete:SPBackup:TenantId
-cmdkey /delete:SPBackup:ClientId
-cmdkey /delete:SPBackup:CertThumbprint
+REM Remove an entry
 cmdkey /delete:SPBackup:SmtpPassword
 ```
 
-Check it all works with `pwsh .\spbackup.ps1 library diagnose`, which shows
-the certificate in use and when it expires. The emailed report warns when it
-is within 30 days of expiry.
+`spbackup.ps1` and `Run-Backups.ps1` read these automatically; environment
+variables (`TENANT_ID`, `CLIENT_ID`, `CERT_THUMBPRINT`), when set, take
+precedence. Check the result at any time with
+`pwsh .\spbackup.ps1 library diagnose`.
 
 ---
 
-## How it works
+## How a scheduled run works
 
 ```
-Task Scheduler --> Run-Backups.cmd --> Run-Backups.ps1 -Headless
-                                       |
-                                       +--> backup-config.psd1 (jobs, output, SMTP)
-                                       +--> Load-Credentials.ps1
-                                       |    (Credential Manager -> env vars)
-                                       |
-                                       +--> spbackup.ps1 <tool> backup ...   (per job)
-                                       |
-                                       +--> Email report (SMTP)
+Task Scheduler --> pwsh Run-Backups.ps1 -Headless
+                   |
+                   +--> backup-config.psd1 (jobs, output, SMTP)
+                   +--> Load-Credentials.ps1
+                   |    (Credential Manager -> env vars)
+                   |
+                   +--> spbackup.ps1 <tool> backup ...   (per job)
+                   |
+                   +--> Email report (SMTP)
 ```
 
-`Load-Credentials.ps1` is only used when `TENANT_ID` is not already set in the
-environment. The SMTP password is removed from the environment before any job
-starts, so the backup tools never see it.
+The SMTP password is removed from the environment before any job starts, so
+the backup tools never see it. Only one run per output folder can be active: a
+run that starts while another is still going exits straight away.
 
 ---
 
-## Task Scheduler
+## The scheduled task
 
-Create a task with:
+Setup creates the task from `spbackup-task.xml`, which it writes next to the
+scripts. Windows asks for the account's password when the task is created, so
+that it can run while nobody is logged on; Setup never sees that password.
 
-| Setting | Value |
-|---------|-------|
-| **Run as** | The account that ran `Setup-Credentials.ps1` (Credential Manager entries are per-user) |
-| **Run whether user is logged on or not** | Yes |
-| **Action** | Start a program: `C:\spbackup\Run-Backups.cmd` |
-| **Start in** | `C:\spbackup` |
+| Setting | Value | Why |
+|---------|-------|-----|
+| Run as | The account that ran Setup | The certificate and settings are per-user |
+| Run whether user is logged on or not | Yes | |
+| Priority | 4 | The default of 7 gives the process low disk priority; with anything else using the backup disk, a backup can slow down by orders of magnitude |
+| Execution time limit | None | A first backup can take days |
+| If already running | Do not start a new instance | |
 
-### Set the task priority to 4
+To change the schedule, run Setup again. Avoid editing the task in the Task
+Scheduler window: it cannot show the priority and resets it to 7 on save.
 
-Task Scheduler runs tasks at priority 7 by default, which gives the process
-low I/O priority. If anything else is using the backup disk at the same time,
-the backup can slow down by orders of magnitude. The GUI cannot change this,
-and editing the task in the GUI resets it:
+To create the task by hand from the generated file:
 
-```powershell
-$task = Get-ScheduledTask -TaskName 'SharePoint_Backup'
-$task.Settings.Priority = 4
-Set-ScheduledTask -InputObject $task -User '<run-as account>' -Password '<password>'
+```cmd
+schtasks /Create /TN "SharePoint Backup" /XML C:\spbackup\spbackup-task.xml /RU <account> /RP * /F
 ```
 
-`-User` / `-Password` are needed for tasks that run whether or not the user is
-logged on.
+`Run-Backups.cmd` does the same job as the task's action, for use from a
+shortcut or another scheduler.
 
 ---
 
@@ -136,7 +131,8 @@ pwsh .\Run-Backups.ps1
   click inside the console window: selecting text pauses the program until
   you press Enter or Esc.
 
-Keep the scheduled task disabled until this run has finished.
+A scheduled run that starts in the meantime does nothing, and the schedule
+takes over once the first run has finished.
 
 ---
 
