@@ -384,13 +384,17 @@ function Invoke-SyncPump {
             throw "A download worker stopped unexpectedly: $reason"
         }
     }
-    if (((Get-Date) - $Ctx.LastProgress).TotalSeconds -ge $script:PROGRESS_SECONDS) {
-        $Ctx.LastProgress = Get-Date
+    $sinceLast = ((Get-Date) - $Ctx.LastProgress).TotalSeconds
+    if ($sinceLast -ge $script:PROGRESS_SECONDS) {
         $stats   = $Ctx.Stats
         $elapsed = [math]::Max(1, ((Get-Date) - $Ctx.Started).TotalSeconds)
-        $message = ('{0:N0} downloaded ({1:N2} GB, {2:N1} MB/s), {3:N0} unchanged, {4:N0} failed, {5:N0} in progress, {6:N0} MB memory' -f
-            $stats.Downloaded, ($stats.Bytes / 1GB), ($stats.Bytes / 1MB / $elapsed), ($stats.Skipped + $stats.Adopted),
-            $stats.Failed.Count, $Ctx.InFlight.Count, ([System.Diagnostics.Process]::GetCurrentProcess().WorkingSet64 / 1MB))
+        # "now" is the rate since the previous progress line, from completed files.
+        $message = ('{0:N0} downloaded ({1:N2} GB; {2:N1} MB/s now, {3:N1} average), {4:N0} unchanged, {5:N0} failed, {6:N0} in progress, {7:N0} MB memory' -f
+            $stats.Downloaded, ($stats.Bytes / 1GB), (($stats.Bytes - $Ctx.LastBytes) / 1MB / $sinceLast), ($stats.Bytes / 1MB / $elapsed),
+            ($stats.Skipped + $stats.Adopted), $stats.Failed.Count, $Ctx.InFlight.Count,
+            ([System.Diagnostics.Process]::GetCurrentProcess().WorkingSet64 / 1MB))
+        $Ctx.LastProgress = Get-Date
+        $Ctx.LastBytes    = $stats.Bytes
         Write-LogJsonl -Level 'INFO' -Event 'progress' -DriveId $Ctx.DriveId -Message $message
         Write-Host "  [$((Get-Date).ToString('HH:mm:ss'))] $message" -ForegroundColor DarkGray
     }
@@ -796,6 +800,7 @@ function Sync-Library {
         Fatal        = $null
         Started      = Get-Date
         LastProgress = Get-Date
+        LastBytes    = [long]0
         Stats        = @{
             Downloaded = 0; Bytes = [long]0; Skipped = 0; Adopted = 0; Archived = 0; Removed = 0; Gone = 0
             FoldersMoved = 0; WouldDownload = 0; WouldBytes = [long]0

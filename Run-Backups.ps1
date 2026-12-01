@@ -250,6 +250,12 @@ function Read-BackupConfig {
     return @{ BackupBase = $backupBase; RetainDays = $retainDays; Jobs = $jobs; Smtp = $smtp }
 }
 
+function Format-Duration {
+    <# hh:mm:ss where the hours keep counting past a day (a first run can take weeks). #>
+    param([timespan]$Span)
+    return '{0:00}:{1:00}:{2:00}' -f [math]::Floor($Span.TotalHours), $Span.Minutes, $Span.Seconds
+}
+
 function Get-JobOutDir {
     <# A job's output directory: Out is relative to BackupBase (Combine also accepts an absolute Out). #>
     param([hashtable]$Job, [string]$BackupBase)
@@ -379,6 +385,7 @@ foreach ($job in $Jobs) {
     $safeLabel = $label -replace '[^a-zA-Z0-9\-]', '_'
     $jobLog    = Join-Path $logDir "job-${safeLabel}.log"
 
+    $jobError = $null
     try {
         if ($Headless) {
             & $spbackupScript @fullArgs *>&1 | Out-File -LiteralPath $jobLog -Encoding utf8
@@ -388,13 +395,16 @@ foreach ($job in $Jobs) {
         $exitCode = $LASTEXITCODE
         if ($null -eq $exitCode) { $exitCode = 0 }
     } catch {
-        $_.Exception.Message | Out-File -LiteralPath $jobLog -Append -Encoding utf8
+        $jobError = $_.Exception.Message
         $exitCode = 1
+        # Best-effort: the job log may be the very thing that could not be written.
+        try { $jobError | Out-File -LiteralPath $jobLog -Append -Encoding utf8 } catch { }
+        Write-Console "  $jobError" -ForegroundColor Red
     }
 
     $jobEnd     = Get-Date
     $duration   = $jobEnd - $jobStart
-    $durationStr = '{0:hh\:mm\:ss}' -f $duration
+    $durationStr = Format-Duration $duration
 
     $status = switch ($exitCode) {
         0       { 'SUCCESS' }
@@ -426,9 +436,12 @@ foreach ($job in $Jobs) {
     }
     $results.Add($result)
 
-    # Extract summary line from job log (best-effort, non-fatal)
+    # Summary: the error that stopped the job, else the tool's own last line
+    # from the job log (best-effort, non-fatal)
     try {
-        if (Test-Path -LiteralPath $jobLog) {
+        if ($jobError) {
+            $result.Summary = "Job did not complete: $jobError"
+        } elseif (Test-Path -LiteralPath $jobLog) {
             [array]$tailLines = @(Get-Content -LiteralPath $jobLog -Tail 30 |
                                   Where-Object { $_.Trim() -ne '' })
             if ($tailLines.Count -gt 0) {
@@ -446,7 +459,7 @@ foreach ($job in $Jobs) {
 }
 
 $runEnd      = Get-Date
-$totalTime   = '{0:hh\:mm\:ss}' -f ($runEnd - $runStart)
+$totalTime   = Format-Duration ($runEnd - $runStart)
 $successCount = @($results | Where-Object { $_.ExitCode -eq 0 }).Count
 $failCount    = @($results | Where-Object { $_.ExitCode -ne 0 }).Count
 

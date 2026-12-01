@@ -112,9 +112,13 @@ while ($World.Listener.IsListening) {
             $item = $World.Items[$Matches[1]]
             if (-not $item -or $item.deleted) { $status = 404; $body = @{ error = @{ code = 'itemNotFound'; message = 'not found' } } }
             else { $body = Get-ItemJson $item }
+        } elseif ($path -match '/v1\.0/sites/getAllSites$') {
+            $body = @{ value = @($World.Sites) }
+        } elseif ($path -match '/v1\.0/sites/([^/]+)/drive$') {
+            $body = @{ quota = @{ used = $World.SiteUsed[$Matches[1]] } }
         } elseif ($path -match '/v1\.0/sites/[^/]+:/') {
             $body = @{ id = 'SITE'; displayName = 'Team'; name = 'Team'; webUrl = 'https://contoso.sharepoint.com/sites/Team' }
-        } elseif ($path -match '/v1\.0/sites/SITE/drives$') {
+        } elseif ($path -match '/v1\.0/sites/[^/]+/drives$') {
             $body = @{ value = @(@{ id = 'D'; name = 'Documents'; driveType = 'documentLibrary'; webUrl = 'https://contoso.sharepoint.com/sites/Team/Shared%20Documents' }) }
         } else {
             $status = 404; $body = @{ error = @{ code = 'notFound'; message = "no route for $path" } }
@@ -155,6 +159,8 @@ function New-FakeGraph {
         StallOnce          = [System.Collections.ArrayList]::Synchronized([System.Collections.ArrayList]::new())
         GoneTokens         = [System.Collections.ArrayList]::Synchronized([System.Collections.ArrayList]::new())
         HideFromDelta      = [System.Collections.ArrayList]::Synchronized([System.Collections.ArrayList]::new())
+        Sites              = @()                               # what getAllSites returns
+        SiteUsed           = [hashtable]::Synchronized(@{})    # site id -> bytes used
         PageSize           = 3
         OmitPaths          = $true     # as SharePoint may: no parentReference.path
         ContentDelayMs     = 0

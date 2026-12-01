@@ -172,7 +172,8 @@ function Invoke-LibraryDiscoverCommand {
     <#
     .SYNOPSIS
         List every SharePoint site and document library the app can see.
-        With --as-config, print them as job blocks for backup-config.psd1.
+        With --as-config, print them as a .psd1 file of candidate jobs, to
+        pick from and copy into backup-config.psd1.
         Read-only.  Needs tenant-wide Sites.Read.All; it cannot work with
         Sites.Selected, which by design hides the list of sites.
     #>
@@ -198,36 +199,67 @@ function Invoke-LibraryDiscoverCommand {
             $usedBytes = Get-SafeProp $quota 'used'
         } catch { }
         $libraries = try { @(Get-SiteDocumentLibraries -SiteId $siteId) } catch { @() }
+        $url = [string](Get-SafeProp $site 'webUrl')
         [pscustomobject]@{
-            Name      = Get-SafeProp $site 'displayName'
-            Url       = Get-SafeProp $site 'webUrl'
+            Name      = [string](Get-SafeProp $site 'displayName')
+            Url       = $url
             UsedBytes = [long]($usedBytes ?? 0)
             Libraries = @($libraries | ForEach-Object { Get-SafeProp $_ 'name' })
+            # Loop workspaces and other app-owned storage: not document libraries.
+            Embedded  = $url -match '/contentstorage/'
         }
     }
     $found = @($found | Sort-Object UsedBytes -Descending)
+    $sharePoint = @($found | Where-Object { -not $_.Embedded })
+    $embedded   = @($found | Where-Object { $_.Embedded })
 
     if ($asConfig) {
-        foreach ($site in $found) {
+        $quote  = { param($text) "'" + ([string]$text).Replace("'", "''") + "'" }
+        $labels = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        Write-Output "# Document libraries found by 'library discover' on $((Get-Date).ToString('yyyy-MM-dd'))."
+        Write-Output '# Copy the jobs you want into the Jobs list of backup-config.psd1.'
+        Write-Output '# Sites are listed largest first.  Sizes are per site: every library in it,'
+        Write-Output '# including version history, so the backup itself will be smaller.'
+        Write-Output '@{'
+        Write-Output '    Jobs = @('
+        foreach ($site in $sharePoint) {
+            if ($site.Libraries.Count -eq 0) { continue }
+            # The last part of the site URL is unique, which display names are not.
+            $siteKey = ConvertTo-SafeSegment ([System.Uri]::UnescapeDataString(($site.Url.TrimEnd('/') -split '/')[-1]))
+            Write-Output ''
+            Write-Output ('        # {0} - {1:N1} GB - {2}' -f $site.Name, ($site.UsedBytes / 1GB), $site.Url)
             foreach ($library in $site.Libraries) {
-                $quote = { param($text) "'" + ([string]$text).Replace("'", "''") + "'" }
-                $out   = Join-Path (ConvertTo-SafeSegment $site.Name) (ConvertTo-SafeSegment $library)
-                Write-Output "        @{ Label = $(& $quote "$($site.Name) - $library"); Tool = 'library'; Url = $(& $quote $site.Url); Library = $(& $quote $library); Out = $(& $quote $out) }"
+                $label = "$($site.Name) - $library"
+                if (-not $labels.Add($label)) { $label = "$label ($siteKey)"; [void]$labels.Add($label) }
+                $out = Join-Path $siteKey (ConvertTo-SafeSegment $library)
+                Write-Output "        @{ Label = $(& $quote $label); Tool = 'library'; Url = $(& $quote $site.Url); Library = $(& $quote $library); Out = $(& $quote $out) }"
             }
+        }
+        Write-Output '    )'
+        Write-Output '}'
+        if ($embedded.Count -gt 0) {
+            Write-Output ''
+            Write-Output '# Not listed above: storage owned by apps such as Loop.  A Loop workspace is'
+            Write-Output "# backed up with Tool = 'loop' and the workspace URL from the browser."
+            foreach ($site in $embedded) { Write-Output "#   $($site.Name)" }
         }
         return
     }
 
     Write-Host ''
-    Write-Host "$($found.Count) site(s), largest first.  Sizes are per site (all libraries, including version history)." -ForegroundColor Cyan
+    Write-Host "$($sharePoint.Count) site(s), largest first.  Sizes are per site (all libraries, including version history)." -ForegroundColor Cyan
     Write-Host ''
-    foreach ($site in $found) {
+    foreach ($site in $sharePoint) {
         Write-Host ('{0,10:N1} GB  {1}' -f ($site.UsedBytes / 1GB), $site.Name) -ForegroundColor White
         Write-Host "               $($site.Url)" -ForegroundColor DarkGray
         foreach ($library in $site.Libraries) { Write-Host "               - $library" }
     }
+    if ($embedded.Count -gt 0) {
+        Write-Host ''
+        Write-Host "Also found $($embedded.Count) app-owned storage container(s), such as Loop workspaces: $(($embedded.Name) -join ', ')" -ForegroundColor DarkGray
+    }
     Write-Host ''
-    Write-Host 'Add --as-config to print these as job blocks for backup-config.psd1.' -ForegroundColor DarkGray
+    Write-Host 'To get these as jobs to pick from:  library discover --as-config > backup-config-auto.psd1' -ForegroundColor DarkGray
 }
 
 function Invoke-LibraryBackupCommand {
@@ -556,7 +588,8 @@ USAGE:
 COMMANDS:
   backup      Mirror a document library to <dir>/files
   enumerate   List the document libraries in one SharePoint site
-  discover    List every site and library the app can see (needs Sites.Read.All)
+  discover    List every site and library the app can see (needs Sites.Read.All).
+              --as-config prints them as jobs:  discover --as-config > backup-config-auto.psd1
   verify      Check the backup against its index
   diagnose    Check auth, decode JWT, test Graph API access
   help        Show this usage information

@@ -385,6 +385,26 @@ Test 'the backup command exits 1 and keeps its delta position when the listing f
     Stop-FakeGraph $w
 }
 
+Test 'a backup this account cannot modify is refused up front, before anything is touched' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    $null = Invoke-BackupCommand $t
+    $statePath = Join-Path $t.Out '.state.json'
+    $downloads = Get-DownloadCount $t
+    (Get-Item -LiteralPath $statePath -Force).IsReadOnly = $true      # stands in for "owned by another account"
+    try {
+        Set-FakeItem $w A 'a.txt' -Content 'alpha v2'
+        $message = try { $null = Invoke-BackupCommand $t; '' } catch { $_.Exception.Message }
+        Assert-True ($message -match 'No permission to modify') "a clear error (got: $message)"
+        Assert-Equal $downloads (Get-DownloadCount $t) 'nothing was downloaded'
+        Assert-Equal 'alpha' (Get-BackedUp $t 'a.txt') 'files untouched'
+    } finally {
+        (Get-Item -LiteralPath $statePath -Force).IsReadOnly = $false
+        Stop-FakeGraph $w
+    }
+}
+
 Test 'verify passes on a good backup and reports missing and corrupted files' {
     $t = New-TestLibrary
     $w = $t.World
@@ -403,6 +423,29 @@ Test 'verify passes on a good backup and reports missing and corrupted files' {
     Assert-Equal 2 $script:ExitCode 'damaged backup'
     Assert-True ($output -match 'MISSING: a\.txt' -and $output -match 'HASH MISMATCH: b\.txt') "both problems are named in: $output"
     $script:ExitCode = 0
+    Stop-FakeGraph $w
+}
+
+Test 'discover --as-config writes jobs that load as a config file, largest site first' {
+    $t = New-TestLibrary
+    $w = $t.World
+    $w.Sites = @(
+        @{ id = 'S1'; displayName = 'Small site';          webUrl = 'https://contoso.sharepoint.com/sites/Small' }
+        @{ id = 'S2'; displayName = "Director's Office";   webUrl = 'https://contoso.sharepoint.com/teams/Directors%20Office' }
+        @{ id = 'S3'; displayName = 'Team wiki';           webUrl = 'https://contoso.sharepoint.com/contentstorage/CSP_123' }
+        @{ id = 'S4'; displayName = 'Someone';             webUrl = 'https://contoso-my.sharepoint.com/personal/someone'; isPersonalSite = $true }
+    )
+    $w.SiteUsed['S1'] = 1GB; $w.SiteUsed['S2'] = 50GB; $w.SiteUsed['S3'] = 2GB
+
+    $file = Join-Path $t.Out 'backup-config-auto.psd1'
+    Invoke-LibraryDiscoverCommand -Opts @{ 'as-config' = $true } | Set-Content -LiteralPath $file
+    $jobs = @((Import-PowerShellDataFile -LiteralPath $file).Jobs)
+
+    Assert-Equal 2 $jobs.Count 'jobs (the Loop container and the OneDrive are left out)'
+    Assert-Equal "Director's Office - Documents" $jobs[0].Label 'largest site first, apostrophe intact'
+    Assert-Equal 'https://contoso.sharepoint.com/teams/Directors%20Office' $jobs[0].Url
+    Assert-Equal (Join-Path 'Directors Office' 'Documents') $jobs[0].Out 'output folder from the site URL'
+    Assert-True ((Get-Content -Raw $file) -match '#   Team wiki') 'the Loop container is mentioned in a comment'
     Stop-FakeGraph $w
 }
 

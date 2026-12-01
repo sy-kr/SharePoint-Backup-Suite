@@ -367,8 +367,9 @@ pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/t
 # Spot-check 5% of the backed-up files against their recorded hashes
 pwsh ./spbackup.ps1 library verify --out ./backup/docs --sample 5
 
-# List every site and library in the tenant, as config job blocks
-pwsh ./spbackup.ps1 library discover --as-config
+# List every site and library in the tenant as candidate jobs, to pick from
+# and copy into backup-config.psd1
+pwsh ./spbackup.ps1 library discover --as-config > backup-config-auto.psd1
 ```
 
 ---

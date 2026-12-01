@@ -220,10 +220,31 @@ function Get-ConciseErrorMessage {
 # ─────────────────────────────────────────────────────────────────────────────
 # State management (incremental backup)
 # ─────────────────────────────────────────────────────────────────────────────
+function Assert-FileWritable {
+    <#
+    .SYNOPSIS
+        Throw a clear error if the current account cannot modify an existing
+        file.  On Windows that nearly always means the backup was written by a
+        different account, and carrying on would fail part-way through with a
+        bare "access denied" - after some files had already changed owner.
+    #>
+    [CmdletBinding()]
+    param([string]$Path)
+    try {
+        [System.IO.File]::Open($Path, 'Open', 'ReadWrite', 'ReadWrite').Dispose()
+    } catch [System.UnauthorizedAccessException] {
+        throw ("No permission to modify $Path as '$([Environment]::UserName)'. The existing backup was written by a " +
+               "different account (or from an elevated session), or the file is read-only. Run as the account that " +
+               "owns it - normally the scheduled task's - or give this account Modify rights on the backup folder.")
+    }
+}
+
 function Read-State {
+    <# Load a tool's state file.  Callers go on to update it, so it must be writable (see Assert-FileWritable). #>
     [CmdletBinding()]
     param([string]$Path)
     if (-not (Test-Path -LiteralPath $Path)) { return @{} }
+    Assert-FileWritable -Path $Path
     $raw = Get-Content -LiteralPath $Path -Raw -Encoding utf8
     $obj = $raw | ConvertFrom-Json -AsHashtable
     if ($null -eq $obj) { return @{} }
