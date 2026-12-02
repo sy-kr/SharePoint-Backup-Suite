@@ -425,6 +425,8 @@ function Invoke-LibraryVerifyCommand {
     .SYNOPSIS
         Check the backup against its index: every file must exist with the
         recorded size, and --sample percent of them (default 100) are re-hashed.
+        With --repair, the files that fail are queued so that the next backup
+        run downloads them again.
     #>
     [CmdletBinding()]
     param([hashtable]$Opts)
@@ -433,6 +435,8 @@ function Invoke-LibraryVerifyCommand {
     if ([string]::IsNullOrWhiteSpace($outDir)) { throw '--out is required for the verify command.' }
     $outDir = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath($outDir)
     $sample = [double]($Opts['sample'] ?? 100)
+    $repair = [bool]$Opts['repair']
+    $inUse  = "index.jsonl in $outDir is in use: a backup of this library is running. Run verify once it has finished."
 
     if (-not (Test-Path -LiteralPath (Join-Path $outDir 'index.jsonl'))) {
         Write-Error "index.jsonl not found in $outDir. Run a backup with this version first."
@@ -440,31 +444,59 @@ function Invoke-LibraryVerifyCommand {
         return
     }
 
-    $index     = Open-LibraryIndex -OutDir $outDir -WithHashes
+    try { $index = Open-LibraryIndex -OutDir $outDir -WithHashes } catch [System.IO.IOException] { throw $inUse }
     $filesRoot = Join-Path $outDir 'files'
     $missing = 0; $sizeMismatch = 0; $hashMismatch = 0; $hashed = 0; $noHash = 0
+    $damaged = 0
 
-    foreach ($pair in $index.Files.GetEnumerator()) {
-        $record  = $pair.Value
-        $relPath = Get-IndexFilePath -Index $index -Record $record
-        $path    = if ($null -ne $relPath) { Join-Path $filesRoot $relPath } else { $null }
-        if (-not $path -or -not [System.IO.File]::Exists($path)) {
-            Write-Host "MISSING: $($relPath ?? $record[$script:F_NAME])" -ForegroundColor Red
-            $missing++
-            continue
+    if ($repair) {
+        Assert-FileWritable -Path $index.Path
+        # Hold the index for the whole check, which can take days: a backup
+        # that starts meanwhile fails at once, instead of colliding with this.
+        try { Open-IndexWriter -Index $index } catch [System.IO.IOException] { throw $inUse }
+    }
+
+    try {
+        foreach ($pair in $index.Files.GetEnumerator()) {
+            $record  = $pair.Value
+            $relPath = Get-IndexFilePath -Index $index -Record $record
+            $name    = $relPath ?? $record[$script:F_NAME]
+            $path    = if ($null -ne $relPath) { Join-Path $filesRoot $relPath } else { $null }
+            $problem = $null
+            if (-not $path -or -not [System.IO.File]::Exists($path)) {
+                Write-Host "MISSING: $name" -ForegroundColor Red
+                $missing++
+                $problem = 'missing'
+            } elseif ([System.IO.FileInfo]::new($path).Length -ne $record[$script:F_SIZE]) {
+                Write-Host "SIZE MISMATCH: $name" -ForegroundColor Yellow
+                $sizeMismatch++
+                $problem = 'size mismatch'
+            } elseif ($sample -lt 100 -and (Get-Random -Minimum 0.0 -Maximum 100.0) -ge $sample) {
+                continue
+            } elseif (-not $record[$script:F_SHA256]) {
+                $noHash++
+            } else {
+                $hashed++
+                if ((Get-FileSHA256 -Path $path) -ne $record[$script:F_SHA256]) {
+                    Write-Host "HASH MISMATCH: $name" -ForegroundColor Yellow
+                    $hashMismatch++
+                    $problem = 'hash mismatch'
+                }
+            }
+            if (-not $problem) { continue }
+
+            $damaged++
+            # A pending failure is retried at the start of every backup run, and a
+            # retry always downloads: that is all a repair needs.  Recorded as
+            # found, so an interrupted check keeps what it has queued.
+            if ($repair -and -not $index.Failed.ContainsKey($pair.Key)) {
+                Add-IndexRecord -Index $index -Record ([ordered]@{
+                    id = $pair.Key; failed = 0; error = "verify: $problem"; since = (Get-Date).ToUniversalTime().ToString('o'); name = $name
+                })
+            }
         }
-        if ([System.IO.FileInfo]::new($path).Length -ne $record[$script:F_SIZE]) {
-            Write-Host "SIZE MISMATCH: $relPath" -ForegroundColor Yellow
-            $sizeMismatch++
-            continue
-        }
-        if ($sample -lt 100 -and (Get-Random -Minimum 0.0 -Maximum 100.0) -ge $sample) { continue }
-        if (-not $record[$script:F_SHA256]) { $noHash++; continue }
-        $hashed++
-        if ((Get-FileSHA256 -Path $path) -ne $record[$script:F_SHA256]) {
-            Write-Host "HASH MISMATCH: $relPath" -ForegroundColor Yellow
-            $hashMismatch++
-        }
+    } finally {
+        Close-LibraryIndex -Index $index
     }
 
     Write-Host ''
@@ -475,6 +507,10 @@ function Invoke-LibraryVerifyCommand {
     Write-Host "  Hashes checked:   $hashed"
     Write-Host "  Hash mismatch:    $hashMismatch"
     if ($noHash -gt 0) { Write-Host "  No hash recorded: $noHash (taken over from an earlier backup without one)" }
+    if ($damaged -gt 0) {
+        if ($repair) { Write-Host "  Queued for repair: $damaged (the next backup run downloads them again)" -ForegroundColor Cyan }
+        else         { Write-Host '  To repair them, run verify again with --repair, then run a backup.' -ForegroundColor Cyan }
+    }
 
     $script:ExitCode = if ($missing -gt 0 -or $sizeMismatch -gt 0 -or $hashMismatch -gt 0) { 2 } else { 0 }
 }
@@ -579,7 +615,7 @@ USAGE:
   pwsh ./backup-library.ps1 backup --url "<URL>" --library "<name>" --out "<dir>" [OPTIONS]
   pwsh ./backup-library.ps1 enumerate --url "<URL>"
   pwsh ./backup-library.ps1 discover [--as-config]
-  pwsh ./backup-library.ps1 verify --out "<dir>" [--sample <percent>]
+  pwsh ./backup-library.ps1 verify --out "<dir>" [--sample <percent>] [--repair]
   pwsh ./backup-library.ps1 diagnose [--url "<URL>"] [--verbose]
 
   Or via the unified entry point:
@@ -590,7 +626,8 @@ COMMANDS:
   enumerate   List the document libraries in one SharePoint site
   discover    List every site and library the app can see (needs Sites.Read.All).
               --as-config prints them as jobs:  discover --as-config > backup-config-auto.psd1
-  verify      Check the backup against its index
+  verify      Check the backup against its index.  --repair queues the files
+              that fail, so the next backup downloads them again
   diagnose    Check auth, decode JWT, test Graph API access
   help        Show this usage information
 

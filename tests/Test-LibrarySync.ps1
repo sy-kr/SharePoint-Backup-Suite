@@ -426,6 +426,71 @@ Test 'verify passes on a good backup and reports missing and corrupted files' {
     Stop-FakeGraph $w
 }
 
+Test 'verify --repair queues damaged files, and the next backup downloads only those again' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -Content 'bravo'
+    Set-FakeItem $w C 'c.txt' -Content 'charlie'
+    $null = Invoke-BackupCommand $t
+    Assert-Equal 3 (Get-DownloadCount $t) 'first backup'
+
+    # What a power cut leaves behind: b.txt has the right size and date but the
+    # wrong content; a.txt is gone.
+    $bPath    = Join-Path $t.Out 'files' 'b.txt'
+    $modified = [System.IO.File]::GetLastWriteTimeUtc($bPath)
+    Set-Content -LiteralPath $bPath -Value 'XXXXX' -NoNewline
+    [System.IO.File]::SetLastWriteTimeUtc($bPath, $modified)
+    Remove-Item -LiteralPath (Join-Path $t.Out 'files' 'a.txt')
+
+    Assert-Equal 0 (Invoke-BackupCommand $t) 'a backup alone does not notice'
+    Assert-Equal 'XXXXX' (Get-BackedUp $t 'b.txt') 'the damaged file is still there'
+
+    $output = Invoke-LibraryVerifyCommand -Opts @{ out = $t.Out; repair = $true } 6>&1 | Out-String
+    Assert-Equal 2 $script:ExitCode 'verify reports the damage'
+    Assert-True ($output -match 'Queued for repair: 2') "says what it queued, in: $output"
+
+    # The first attempt at b.txt fails; it must stay queued, not be taken back as it is.
+    $w.Fail['B'] = @{ Status = 403; Times = -1 }
+    Assert-Equal 1 (Invoke-BackupCommand $t) 'a failed repair is a failed backup'
+    Assert-Equal 'alpha' (Get-BackedUp $t 'a.txt') 'the missing file is back'
+    $w.Fail.Remove('B')
+
+    Assert-Equal 0 (Invoke-BackupCommand $t) 'repair run'
+    Assert-Equal 'bravo' (Get-BackedUp $t 'b.txt') 'the damaged file is replaced'
+    # 3 at first, then a.txt, the refused attempt at b.txt, and b.txt: c.txt is never fetched again.
+    Assert-Equal 6 (Get-DownloadCount $t) 'only the two damaged files were requested again'
+    Assert-True (-not (Test-Path (Join-Path $t.Out 'archive'))) 'the damaged copy is not kept as a previous version'
+
+    $script:ExitCode = 0
+    Invoke-LibraryVerifyCommand -Opts @{ out = $t.Out } 6>$null
+    Assert-Equal 0 $script:ExitCode 'clean again'
+    Stop-FakeGraph $w
+}
+
+Test 'compacting the index keeps a file''s record when a failure was recorded after it' {
+    $t = New-TestLibrary
+    $index = Open-LibraryIndex -OutDir $t.Out
+    Add-IndexRecord -Index $index -Record ([ordered]@{ id = 'R'; folder = $true; root = $true })
+    Add-IndexRecord -Index $index -Record ([ordered]@{ id = 'A'; parent = 'R'; name = 'a.txt'; eTag = 'e1'; size = 5; sha256 = 'aa'; modified = $null })
+    Add-IndexRecord -Index $index -Record ([ordered]@{ id = 'B'; parent = 'R'; name = 'b.txt'; eTag = 'e1'; size = 5; sha256 = 'bb'; modified = $null })
+    Add-IndexRecord -Index $index -Record ([ordered]@{ id = 'A'; failed = 0; error = 'verify: hash mismatch'; since = 'now'; name = 'a.txt' })
+    Add-IndexRecord -Index $index -Record ([ordered]@{ id = 'B'; failed = 1; error = 'x'; since = 'now'; name = 'b.txt' })
+    Add-IndexRecord -Index $index -Record ([ordered]@{ id = 'B'; parent = 'R'; name = 'b.txt'; eTag = 'e2'; size = 6; sha256 = 'cc'; modified = $null })
+    # Enough superseded lines to make compaction worthwhile.
+    foreach ($n in 1..1100) { Add-IndexRecord -Index $index -Record ([ordered]@{ id = 'C'; parent = 'R'; name = "c$n.txt"; eTag = "e$n"; size = 1; sha256 = 'dd'; modified = $null }) }
+    Close-LibraryIndex -Index $index -Compact 6>$null
+
+    $lines = @(Get-Content -LiteralPath (Join-Path $t.Out 'index.jsonl'))
+    Assert-Equal 5 $lines.Count 'root, a.txt and its failure, the newer b.txt, the last c'
+    $reloaded = Open-LibraryIndex -OutDir $t.Out
+    Assert-Equal 'e1' $reloaded.Files['A'][$script:F_ETAG] 'a.txt keeps its record'
+    Assert-True $reloaded.Failed.ContainsKey('A') 'and is still queued'
+    Assert-True (-not $reloaded.Failed.ContainsKey('B')) 'a failure followed by a success is forgotten'
+    Assert-Equal 'e2' $reloaded.Files['B'][$script:F_ETAG] 'b.txt is at its newer version'
+    Stop-FakeGraph $t.World
+}
+
 Test 'discover --as-config writes jobs that load as a config file, largest site first' {
     $t = New-TestLibrary
     $w = $t.World

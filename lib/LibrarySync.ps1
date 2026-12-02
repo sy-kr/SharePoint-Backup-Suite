@@ -16,7 +16,8 @@
 #   file     {"id","parent","name","eTag","size","sha256","modified"}
 #   folder   {"id","folder":true,"parent","name"}     (the root: "root":true)
 #   removed  {"id","removed":"<time>"}                 gone from SharePoint
-#   failed   {"id","failed":<runs>,"error","since","name"}   retried every run
+#   failed   {"id","failed":<runs>,"error","since","name"}   retried every run;
+#            kept alongside the file's own record, if it has one
 #
 # Items are tracked by id and paths are derived from the folder records,
 # because Graph's delta feed does not re-send a folder's contents when the
@@ -182,6 +183,18 @@ function Remove-IndexEntry {
     [void]$Index.Failed.Remove($Id)
 }
 
+function Open-IndexWriter {
+    <#
+        Open index.jsonl for appending, if it is not already.  While it is
+        open, no other process can load or write this index.
+    #>
+    param($Index)
+    if ($Index.Writer) { return }
+    $stream = [System.IO.FileStream]::new($Index.Path, 'Append', 'Write', 'Read')
+    $Index.Writer = [System.IO.StreamWriter]::new($stream, [System.Text.UTF8Encoding]::new($false))
+    $Index.Writer.AutoFlush = $true
+}
+
 function Add-IndexRecord {
     <#
     .SYNOPSIS
@@ -192,11 +205,7 @@ function Add-IndexRecord {
     param($Index, [System.Collections.IDictionary]$Record)
 
     if (-not $Index.ReadOnly) {
-        if (-not $Index.Writer) {
-            $stream = [System.IO.FileStream]::new($Index.Path, 'Append', 'Write', 'Read')
-            $Index.Writer = [System.IO.StreamWriter]::new($stream, [System.Text.UTF8Encoding]::new($false))
-            $Index.Writer.AutoFlush = $true
-        }
+        Open-IndexWriter -Index $Index
         $Index.Writer.WriteLine(($Record | ConvertTo-Json -Compress))
         $Index.Lines++
     }
@@ -265,10 +274,13 @@ function Close-LibraryIndex {
     $live = $Index.Files.Count + $Index.Folders.Count + $Index.Failed.Count + 1
     if (-not $Compact -or $Index.Lines -le ($live * 1.2 + 1000)) { return }
 
-    # Pass 1: the line number of the last record for each id.
-    $value = [System.Text.Json.JsonElement]::new()
-    $last  = [System.Collections.Generic.Dictionary[string, int]]::new()
-    $gone  = [System.Collections.Generic.HashSet[string]]::new()
+    # Pass 1: the lines that still count for each id.  That is its last file,
+    # folder or removed record, plus a failure recorded after it: a failure
+    # marks the file for another download but does not replace its record.
+    $value      = [System.Text.Json.JsonElement]::new()
+    $last       = [System.Collections.Generic.Dictionary[string, int]]::new()
+    $lastFailed = [System.Collections.Generic.Dictionary[string, int]]::new()
+    $gone       = [System.Collections.Generic.HashSet[string]]::new()
     $lineNo = 0
     foreach ($line in [System.IO.File]::ReadLines($Index.Path)) {
         $lineNo++
@@ -277,8 +289,13 @@ function Close-LibraryIndex {
             $doc = [System.Text.Json.JsonDocument]::Parse($line)
             try {
                 $id = $doc.RootElement.GetProperty('id').GetString()
-                $last[$id] = $lineNo
-                if ($doc.RootElement.TryGetProperty('removed', [ref]$value)) { [void]$gone.Add($id) } else { [void]$gone.Remove($id) }
+                if ($doc.RootElement.TryGetProperty('failed', [ref]$value)) {
+                    $lastFailed[$id] = $lineNo
+                } else {
+                    $last[$id] = $lineNo
+                    [void]$lastFailed.Remove($id)
+                    if ($doc.RootElement.TryGetProperty('removed', [ref]$value)) { [void]$gone.Add($id) } else { [void]$gone.Remove($id) }
+                }
             } finally { $doc.Dispose() }
         } catch { }
     }
@@ -295,7 +312,10 @@ function Close-LibraryIndex {
                 $doc = [System.Text.Json.JsonDocument]::Parse($line)
                 try { $id = $doc.RootElement.GetProperty('id').GetString() } finally { $doc.Dispose() }
             } catch { continue }
-            if ($last[$id] -eq $lineNo -and -not $gone.Contains($id)) { $writer.WriteLine($line); $kept++ }
+            $n = 0
+            $keep = ($last.TryGetValue($id, [ref]$n) -and $n -eq $lineNo -and -not $gone.Contains($id)) -or
+                    ($lastFailed.TryGetValue($id, [ref]$n) -and $n -eq $lineNo)
+            if ($keep) { $writer.WriteLine($line); $kept++ }
         }
     } finally {
         $writer.Dispose()
@@ -680,7 +700,8 @@ function Add-SyncFile {
     # A file that is already there and matches is recorded without downloading:
     # either it was backed up by the previous version of this tool (same eTag
     # in its state), or the index was lost and size + modified time agree.
-    if (-not $existing -and -not $Ctx.Force -and [System.IO.File]::Exists($dest)) {
+    # Never for a retry: verify --repair queues files that look right but are not.
+    if (-not $existing -and -not $Retry -and -not $Ctx.Force -and [System.IO.File]::Exists($dest)) {
         $legacy = $eTag -and $Ctx.LegacyEtags[$id] -eq $eTag
         $info   = [System.IO.FileInfo]::new($dest)
         $same   = $modified -and $info.Length -eq $size -and [math]::Abs(($info.LastWriteTimeUtc - $modified).TotalSeconds) -le 2

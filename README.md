@@ -330,7 +330,7 @@ pwsh ./spbackup.ps1 library <command> [options]
 | `backup` | Mirror a document library to disk, keeping previous versions and deleted files |
 | `enumerate` | List all document libraries (drives) in a SharePoint site |
 | `discover` | List every site and library the app can see; `--as-config` prints them as config jobs |
-| `verify` | Check every file exists with the recorded size, and re-hash them (`--sample <percent>` to spot-check) |
+| `verify` | Check every file exists with the recorded size, and re-hash them (`--sample <percent>` to spot-check, `--repair` to have the next backup re-download any that fail) |
 | `diagnose` | Check auth, decode JWT, test Graph API + drive access |
 
 <details>
@@ -433,6 +433,20 @@ List and Loop verify read `manifest.json` and check every file against its
 stored SHA-256. Library verify reads `index.jsonl`: every file must exist with
 the recorded size, and files are re-hashed (all of them, or `--sample <percent>`
 — a full re-hash of a multi-terabyte library takes days).
+
+Library verify can also repair. With `--repair`, every missing or mismatched
+file is queued, and the next backup run downloads just those files again. It
+is worth doing after a crash or power loss, which can leave recently written
+files damaged even though the backup had recorded them as complete:
+
+```bash
+pwsh ./spbackup.ps1 library verify --out ./backup/docs --repair
+```
+
+Verify needs the library to itself: run it when no backup of that library is
+in progress. With `--repair` it holds the index for as long as it runs, so a
+backup of that library that starts meanwhile fails straight away and runs
+normally the next time.
 
 | Exit Code | Meaning |
 |:---------:|---------|

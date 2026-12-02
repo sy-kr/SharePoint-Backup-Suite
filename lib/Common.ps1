@@ -290,7 +290,7 @@ function Parse-Arguments {
     # Superset of all boolean switches across list and loop scripts
     $boolSwitches = @(
         'dry-run', 'verbose', 'force', 'include-hidden', 'skip-attachments',
-        'raw-loop', 'html', 'md', 'yes-large', 'as-config'
+        'raw-loop', 'html', 'md', 'yes-large', 'as-config', 'repair'
     )
 
     while ($i -lt $RawArgs.Count) {

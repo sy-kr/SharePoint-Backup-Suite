@@ -57,7 +57,7 @@ LIBRARY COMMANDS:
   pwsh ./spbackup.ps1 library backup    --url <URL> --library <name> --out <dir> [options]
   pwsh ./spbackup.ps1 library enumerate --url <URL>
   pwsh ./spbackup.ps1 library discover  [--as-config]
-  pwsh ./spbackup.ps1 library verify    --out <dir>
+  pwsh ./spbackup.ps1 library verify    --out <dir> [--repair]
   pwsh ./spbackup.ps1 library diagnose  [--url <URL>]
 
 CREDENTIALS:
