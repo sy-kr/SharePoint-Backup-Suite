@@ -106,7 +106,10 @@ schtasks /Create /TN "SharePoint Backup" /XML C:\spbackup\spbackup-task.xml /RU 
 ```
 
 `Run-Backups.cmd` does the same job as the task's action, for use from a
-shortcut or another scheduler.
+shortcut or another scheduler. Do not use it as the action of a Task Scheduler
+task: ending the task then stops only `cmd.exe` and leaves the backup running
+in a `pwsh` process that Task Scheduler no longer knows about. Start `pwsh`
+directly, as the generated task does.
 
 ---
 
@@ -127,7 +130,9 @@ Get-Content (Get-ChildItem "<BackupBase>\orchestrator-logs\job-*.log" | Sort-Obj
   With or without it, a progress line is written every minute:
   `1,234 downloaded (40.60 GB; 10.0 MB/s now, 5.8 average), ...`
 - It is safe to stop (end the task, reboot). The next run lists the library
-  again, skips what is already on disk and carries on.
+  again, skips what is already on disk and carries on. If `pwsh` is still
+  running after you end the task, the task starts it through a `.cmd` file;
+  see [The scheduled task](#the-scheduled-task).
 
 A scheduled start while it is still running does nothing, and the schedule
 takes over once the first run has finished.
