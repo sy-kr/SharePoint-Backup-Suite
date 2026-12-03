@@ -361,6 +361,9 @@ pwsh ./spbackup.ps1 library <command> [options]
 - When a file changes or is deleted on SharePoint, the copy that was in
   `files/` moves to `archive/<run time>/`, at the same path. Archive folders
   older than `--retain-days` are deleted at the end of each run.
+- SharePoint sometimes marks an Office file as changed when its content is
+  the same. Such a file is downloaded again, but the identical copy is not
+  archived.
 - A file that fails to download is retried at the start of every later run,
   and the job exits 1 until it succeeds.
 - Renaming or moving a folder on SharePoint moves the local folder; nothing

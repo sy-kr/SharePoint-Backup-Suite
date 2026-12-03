@@ -11,7 +11,9 @@
 #
 # index.jsonl is the single source of truth for what has been backed up.  It is
 # append-only during a run, so an interrupted run loses nothing: the next run
-# reads it and carries on.  The last record for an id wins:
+# reads it and carries on.  (A power cut can lose the last minute of records;
+# those files are then matched by size and date, or downloaded again.)  The
+# last record for an id wins:
 #
 #   file     {"id","parent","name","eTag","size","sha256","modified"}
 #   folder   {"id","folder":true,"parent","name"}     (the root: "root":true)
@@ -415,6 +417,8 @@ function Invoke-SyncPump {
             ([System.Diagnostics.Process]::GetCurrentProcess().WorkingSet64 / 1MB))
         $Ctx.LastProgress = Get-Date
         $Ctx.LastBytes    = $stats.Bytes
+        # Force the index to disk, so a power cut loses at most a minute of records.
+        if ($Ctx.Index.Writer) { $Ctx.Index.Writer.BaseStream.Flush($true) }
         Write-LogJsonl -Level 'INFO' -Event 'progress' -DriveId $Ctx.DriveId -Message $message
         Write-Host "  [$((Get-Date).ToString('HH:mm:ss'))] $message" -ForegroundColor DarkGray
     }
@@ -445,8 +449,9 @@ function Complete-SyncDownload {
         $Ctx.Stats.Downloaded++
         $Ctx.Stats.Bytes += $Result.Size
         if ($Result['Archived']) { $Ctx.Stats.Archived++ }
+        $what = if ($Result['Unchanged']) { 'Downloaded again, content unchanged' } else { 'Downloaded' }
         Write-LogJsonl -Level 'INFO' -Event 'file_downloaded' -DriveId $Ctx.DriveId -ItemId $task.Id `
-            -Message "Downloaded: $($task.RelPath) ($($Result.Size) bytes)"
+            -Message "${what}: $($task.RelPath) ($($Result.Size) bytes)"
         if ($task.Size -ge 0 -and $Result.Size -ne $task.Size) {
             # Normal for Office documents: SharePoint writes library properties into
             # the file on download.  The response was complete, so the file is kept.

@@ -112,26 +112,24 @@ shortcut or another scheduler.
 
 ## First run of a large library
 
-The first run downloads everything and can take days. Run it in a console
-rather than from the task, so you can watch it:
+The first run downloads everything and can take days. Start it from the task
+rather than in a console: a console run dies when its session is signed out,
+and many servers sign out disconnected remote desktop sessions automatically.
 
 ```powershell
-pwsh .\Run-Backups.ps1
+schtasks /Run /TN "SharePoint Backup"
+
+# Follow the job that is running now
+Get-Content (Get-ChildItem "<BackupBase>\orchestrator-logs\job-*.log" | Sort-Object LastWriteTime | Select-Object -Last 1) -Wait -Tail 20
 ```
 
-- Run it **as the task's account**. If that account is an administrator, use
-  an elevated console: the task writes files as Administrators, and a
-  non-elevated session cannot modify them afterwards.
 - Add `Args = @('--verbose')` to a job to list every file as it downloads.
-  With or without it, a progress line is printed every minute:
+  With or without it, a progress line is written every minute:
   `1,234 downloaded (40.60 GB; 10.0 MB/s now, 5.8 average), ...`
-- It is safe to stop (Ctrl+C, reboot, lost session). The next run lists the
-  library again, skips what is already on disk and carries on.
-- Disconnect a remote desktop session rather than logging off, and do not
-  click inside the console window: selecting text pauses the program until
-  you press Enter or Esc.
+- It is safe to stop (end the task, reboot). The next run lists the library
+  again, skips what is already on disk and carries on.
 
-A scheduled run that starts in the meantime does nothing, and the schedule
+A scheduled start while it is still running does nothing, and the schedule
 takes over once the first run has finished.
 
 ---

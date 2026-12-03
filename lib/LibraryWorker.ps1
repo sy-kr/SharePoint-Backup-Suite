@@ -44,13 +44,16 @@ function Invoke-DownloadTask {
         complete.  Whatever it replaces — the previous version at $Task.OldPath
         (which differs from Dest after a rename or move) or any file already
         at Dest — goes to the archive when $Task.Archive is set, and is
-        otherwise deleted (a re-download of the same version).  The file's
-        modified time is set to SharePoint's.
+        otherwise deleted (a re-download of the same version).  A replaced
+        file with the same content as the download is never archived:
+        SharePoint gives Office files a new eTag without changing them.  The
+        file's modified time is set to SharePoint's.
     .PARAMETER Task
         Hashtable: Uri, Partial, Dest, OldPath ('' if none), Archive (bool),
         FilesRoot, ArchiveRoot, Modified ([datetime] UTC or $null).
     .OUTPUTS
-        The Save-GraphFile result, plus Archived = $true if something was archived.
+        The Save-GraphFile result, plus Archived = $true if something was archived
+        and Unchanged = $true if the download matched what was already there.
     #>
     param([Parameter(Mandatory)][hashtable]$Task)
 
@@ -60,7 +63,9 @@ function Invoke-DownloadTask {
 
     foreach ($replaced in @($Task.OldPath, $Task.Dest) | Select-Object -Unique) {
         if (-not $replaced -or -not [System.IO.File]::Exists($replaced)) { continue }
-        if ($Task.Archive) {
+        $same = [System.IO.FileInfo]::new($replaced).Length -eq $result.Size -and (Get-FileSHA256 -Path $replaced) -eq $result.Sha256
+        if ($same) { $result.Unchanged = $true }
+        if ($Task.Archive -and -not $same) {
             [void](Move-ToArchive -Path $replaced -FilesRoot $Task.FilesRoot -ArchiveRoot $Task.ArchiveRoot)
             $result.Archived = $true
         } else {

@@ -127,6 +127,28 @@ Test 'changed and deleted files go to the archive; unchanged files are left alon
     Stop-FakeGraph $w
 }
 
+Test 'a file SharePoint gives a new eTag without changing it is downloaded again but not archived' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.docx' -Content 'alpha'
+    Set-FakeItem $w B 'b.docx' -Content 'bravo'
+    $first = Invoke-Sync $t
+
+    Set-FakeItem $w A 'a.docx' -Content 'alpha'   # new eTag, same bytes
+    Set-FakeItem $w B 'b.docx' -Content 'brave'   # a real edit of the same size
+    $second = Invoke-Sync $t -DeltaLink $first.DeltaLink
+    Assert-Equal 2 $second.Stats.Downloaded 'both are downloaded: only the content can tell them apart'
+    Assert-Equal 1 $second.Stats.Archived 'only the real edit leaves a previous version'
+    Assert-True (-not (Test-Path -LiteralPath (Join-Path $t.Out 'archive' $t.Run 'a.docx'))) 'the identical copy is not archived'
+    Assert-Equal 'bravo' (Get-Archived $t 'b.docx')
+    Assert-Equal 'alpha' (Get-BackedUp $t 'a.docx')
+    Assert-Equal 'brave' (Get-BackedUp $t 'b.docx')
+
+    $third = Invoke-Sync $t -DeltaLink $second.DeltaLink
+    Assert-Equal 0 $third.Stats.Downloaded 'the new eTag was recorded'
+    Stop-FakeGraph $w
+}
+
 Test 'a file that fails is retried on later runs, though delta no longer lists it' {
     $t = New-TestLibrary
     $w = $t.World
