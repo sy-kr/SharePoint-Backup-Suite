@@ -407,6 +407,39 @@ Test 'the backup command exits 1 and keeps its delta position when the listing f
     Stop-FakeGraph $w
 }
 
+Test 'a folder that cannot be moved stays where it is, and the next run moves it' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w F1 'Old name' -Folder
+    Set-FakeItem $w A 'a.txt' -ParentId F1 -Content 'alpha'
+    Assert-Equal 0 (Invoke-BackupCommand $t)
+    $statePath = Join-Path $t.Out '.state.json'
+    $saved     = (Read-State -Path $statePath)['drive:D']['deltaLink']
+
+    # Block the move: on Windows another program has a file in the folder
+    # open; elsewhere files/ is read-only.
+    $files = Join-Path $t.Out 'files'
+    if ($IsWindows) { $open = [System.IO.File]::Open((Join-Path $files 'Old name/a.txt'), 'Open', 'Read', 'ReadWrite') }
+    else { [System.IO.File]::SetUnixFileMode($files, 'UserRead, UserExecute') }
+    Set-FakeItem $w F1 'New name' -Folder
+    Set-FakeItem $w B 'b.txt' -ParentId F1 -Content 'bravo'
+    try {
+        Assert-Equal 1 (Invoke-BackupCommand $t) 'exit code'
+    } finally {
+        if ($IsWindows) { $open.Dispose() } else { [System.IO.File]::SetUnixFileMode($files, 'UserRead, UserWrite, UserExecute') }
+    }
+    Assert-Equal $saved (Read-State -Path $statePath)['drive:D']['deltaLink'] 'delta link unchanged, so the rename is sent again'
+    Assert-Equal 'alpha' (Get-BackedUp $t 'Old name/a.txt')
+    Assert-Equal 'bravo' (Get-BackedUp $t 'Old name/b.txt') 'new files go where the folder still is'
+
+    Assert-Equal 0 (Invoke-BackupCommand $t)
+    Assert-Equal 'alpha' (Get-BackedUp $t 'New name/a.txt')
+    Assert-Equal 'bravo' (Get-BackedUp $t 'New name/b.txt')
+    Assert-True (-not (Test-BackedUp $t 'Old name')) 'old folder is gone'
+    Assert-Equal 2 (Get-DownloadCount $t) 'nothing downloaded twice'
+    Stop-FakeGraph $w
+}
+
 Test 'a backup this account cannot modify is refused up front, before anything is touched' {
     $t = New-TestLibrary
     $w = $t.World

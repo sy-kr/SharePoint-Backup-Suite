@@ -44,6 +44,7 @@ On Linux, or to run a single backup by hand, see [Manual setup](#manual-setup).
 - [Command Reference](#command-reference)
 - [Environment Variables](#environment-variables)
 - [Incremental Backups](#incremental-backups)
+- [Office Files and Sensitivity Labels](#office-files-and-sensitivity-labels)
 - [Backup Verification](#backup-verification)
 - [Diagnostics](#diagnostics)
 - [Scheduling](#scheduling)
@@ -363,7 +364,7 @@ pwsh ./spbackup.ps1 library <command> [options]
   older than `--retain-days` are deleted at the end of each run.
 - SharePoint sometimes marks an Office file as changed when its content is
   the same. Such a file is downloaded again, but the identical copy is not
-  archived.
+  archived. See [Office files and sensitivity labels](#office-files-and-sensitivity-labels).
 - A file that fails to download is retried at the start of every later run,
   and the job exits 1 until it succeeds.
 - Renaming or moving a folder on SharePoint moves the local folder; nothing
@@ -421,6 +422,77 @@ All three tools track state in the output directory:
 - **Library backup** — `index.jsonl` records every file backed up, and `.state.json` holds the position in SharePoint's change feed, so only changes since the last complete run are processed
 
 Use `--force` to re-export everything. Use `--since <ISO date>` to only process recently modified items.
+
+---
+
+## Office Files and Sensitivity Labels
+
+A library backup stores each file exactly as SharePoint serves it when it is
+downloaded. For Office files (Word, Excel, PowerPoint, and older formats such
+as `.doc`, `.xls` and `.msg`) that is not quite the file that was uploaded,
+and three things follow from it.
+
+### The backed-up copy is not byte-for-byte the uploaded file
+
+SharePoint writes library properties into an Office file as it is downloaded.
+The size on disk can differ a little from the size SharePoint lists, and two
+downloads of the same document can differ in a small part of the file even
+though nobody edited it.
+
+The SHA-256 in `index.jsonl` is of the bytes that were received, so `verify`
+compares like with like. It cannot be compared with a hash of the original
+file taken somewhere else.
+
+### The run after a first backup downloads many Office files again
+
+After an Office file is downloaded for the first time, SharePoint can give it
+a new version tag without changing its content or its modified date. We have
+seen this on a tenant that uses sensitivity labels; Microsoft does not
+document it. It happened to a large share of the Office files within a day of
+their first download, and not again after the second.
+
+The backup cannot tell such a file from a real edit without downloading it,
+so it downloads it again. Then it compares the two copies:
+
+- **Identical:** the new copy replaces the old one and nothing is archived.
+  The log says `Downloaded again, content unchanged`.
+- **Different in any way:** the old copy goes to `archive/` like any previous
+  version. That includes the few files where only the embedded metadata
+  differs.
+
+Expect the first run or two after a seed to download a large part of the
+library's Office files a second time, then settle down to real changes only.
+
+### Files with a sensitivity label
+
+The backup keeps labels as they are. It does not remove a label or decrypt
+anything, and it only ever reads from SharePoint.
+
+| The label | What is in the backup | To open it |
+|-----------|-----------------------|------------|
+| Marks the file only (no encryption) | A normal file; the label is metadata inside it | Nothing special |
+| Encrypts the file | An encrypted file: Microsoft's documentation says the encryption stays with the file wherever it is stored | An account the label allows, and Microsoft's Azure Rights Management service to check it |
+
+So a backup of encrypted files protects against deletion, ransomware and
+mistakes in SharePoint, but **it cannot be opened if the tenant itself is gone
+or its identity and rights services are unavailable**. If your backup has to
+survive that, plan for it separately. Microsoft documents two mechanisms, and
+both have to be arranged while the tenant is healthy:
+
+- The [super user feature](https://learn.microsoft.com/en-us/purview/encryption-super-users),
+  which lets a nominated account remove encryption from files in bulk.
+- [Exporting the tenant key](https://learn.microsoft.com/en-us/purview/rights-management-tenant-key),
+  through a Microsoft support case.
+
+One library setting needs particular care. If a library's default label is
+set to [extend SharePoint permissions to downloaded documents](https://learn.microsoft.com/en-us/purview/sensitivity-labels-sharepoint-extend-permissions),
+Microsoft says its downloaded files cannot be opened offline, or once the
+original site, folder or file has been deleted. We have not tested how that
+applies to files downloaded by this tool; test a restore before relying on a
+backup of such a library.
+
+Microsoft's overview:
+[sensitivity labels for files in SharePoint and OneDrive](https://learn.microsoft.com/en-us/purview/sensitivity-labels-sharepoint-onedrive-files).
 
 ---
 
@@ -636,6 +708,35 @@ Set `SEARCH_REGION` env var (e.g., `SEARCH_REGION=NAM`). Required for app-only s
 2. Run `library diagnose --url "..."` to check permissions
 3. If using `--since`, verify the date is not in the future
 4. After the first complete backup, later runs only fetch changes — if nothing changed, 0 downloads is expected
+</details>
+
+<details>
+<summary><strong>Library backup downloads Office files again that nobody changed</strong></summary>
+
+Expected once per file, usually on the run after it was first backed up.
+SharePoint re-tags the file without changing it; the backup downloads it,
+finds it identical and archives nothing. See
+[Office files and sensitivity labels](#office-files-and-sensitivity-labels).
+</details>
+
+<details>
+<summary><strong>A restored Office file will not open, or asks you to sign in</strong></summary>
+
+It may have a sensitivity label that encrypts it. Open it as an account the
+label allows, with the tenant reachable. See
+[Files with a sensitivity label](#files-with-a-sensitivity-label).
+</details>
+
+<details>
+<summary><strong>Library backup reports folders that COULD NOT BE MOVED</strong></summary>
+
+A folder was renamed or moved on SharePoint, and the backup could not move its
+own copy to match because another program had something inside it open: a File
+Explorer window, a document opened from the backup, or a script walking the
+backup folder. Nothing is lost. The folder's files are still backed up, under
+the old location, and the run exits with an error so that the next run tries
+the move again. Close whatever has the folder open; avoid browsing or scanning
+`files/` while a backup is running.
 </details>
 
 <details>

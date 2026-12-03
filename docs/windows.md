@@ -132,6 +132,10 @@ Get-Content (Get-ChildItem "<BackupBase>\orchestrator-logs\job-*.log" | Sort-Obj
 A scheduled start while it is still running does nothing, and the schedule
 takes over once the first run has finished.
 
+The run after the first one usually downloads a large share of the Office
+files a second time. That is SharePoint re-tagging them, not a fault; see
+[Office files and sensitivity labels](../README.md#office-files-and-sensitivity-labels).
+
 ---
 
 ## Log files

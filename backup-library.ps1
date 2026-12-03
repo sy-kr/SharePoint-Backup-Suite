@@ -395,6 +395,7 @@ function Invoke-LibraryBackupCommand {
     if ($stats.Archived -gt 0)     { $summaryMsg += ", $($stats.Archived) previous version(s) archived" }
     if ($stats.Removed -gt 0)      { $summaryMsg += ", $($stats.Removed) deleted on SharePoint (archived)" }
     if ($stats.FoldersMoved -gt 0) { $summaryMsg += ", $($stats.FoldersMoved) folder(s) moved" }
+    if ($stats.FoldersStuck.Count -gt 0) { $summaryMsg += ", $($stats.FoldersStuck.Count) folder(s) COULD NOT BE MOVED" }
     if ($pruned -gt 0)             { $summaryMsg += ", $pruned expired archive(s) pruned" }
     $summaryMsg += ", $($result.TotalFiles) file(s) in backup"
     if ($result.Pending.Count -gt 0) { $summaryMsg += ", $($result.Pending.Count) FAILED" }
@@ -405,7 +406,12 @@ function Invoke-LibraryBackupCommand {
     Write-Host ''
     Write-Host $summaryMsg -ForegroundColor $(if ($problem) { 'Yellow' } else { 'Green' })
 
-    if (-not $result.Complete) {
+    if ($stats.FoldersStuck.Count -gt 0) {
+        Write-Host ''
+        Write-Host 'Folders renamed or moved on SharePoint that could not be moved here (usually another program has them open):' -ForegroundColor Yellow
+        foreach ($stuck in $stats.FoldersStuck) { Write-Host "  - $stuck" -ForegroundColor Yellow }
+        Write-Host 'Their files are backed up under the old location; the next run tries again.' -ForegroundColor Yellow
+    } elseif (-not $result.Complete) {
         Write-Host 'The listing from SharePoint stopped early. What was listed has been backed up; the next run repeats the listing.' -ForegroundColor Yellow
     }
     if ($result.Pending.Count -gt 0) {

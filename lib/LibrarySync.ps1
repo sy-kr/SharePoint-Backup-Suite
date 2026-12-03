@@ -527,7 +527,8 @@ function Set-SyncFolder {
     <#
     .SYNOPSIS
         Record a folder from the delta feed.  If a known folder has a new name
-        or parent, the local directory is moved to match.
+        or parent, the local directory is moved to match; if that fails, the
+        folder keeps its old location, on disk and in the index.
     #>
     param($Ctx, $Item)
 
@@ -551,12 +552,28 @@ function Set-SyncFolder {
     # Renamed or moved.  Downloads in flight were given paths under the old
     # location, so let them land before the directory moves.
     Wait-SyncIdle -Ctx $Ctx
-    $oldPath = Get-IndexFolderPath -Index $index -FolderId $id
-    Add-IndexRecord -Index $index -Record ([ordered]@{ id = $id; folder = $true; parent = $parentId; name = $name })
-    $newPath = Resolve-SyncFolderPath -Ctx $Ctx -FolderId $id
-    if ($null -eq $oldPath -or $null -eq $newPath -or $oldPath -eq $newPath -or $Ctx.DryRun) { return }
+    $record     = [ordered]@{ id = $id; folder = $true; parent = $parentId; name = $name }
+    $parentPath = Resolve-SyncFolderPath -Ctx $Ctx -FolderId $parentId   # may move an ancestor, so before $oldPath
+    $oldPath    = Get-IndexFolderPath -Index $index -FolderId $id
+    $newPath    = if ($null -ne $parentPath) { [System.IO.Path]::Combine($parentPath, (ConvertTo-SafeSegment $name)) }
+    if ($null -eq $oldPath -or $null -eq $newPath -or $oldPath -eq $newPath -or $Ctx.DryRun) {
+        Add-IndexRecord -Index $index -Record $record
+        return
+    }
 
-    Move-SyncDirectory -Ctx $Ctx -From (Join-Path $Ctx.FilesRoot $oldPath) -To (Join-Path $Ctx.FilesRoot $newPath)
+    # The index learns the new location only once the directory is there.  If
+    # it cannot be moved (another program has something in it open), the
+    # folder stays where it is and the run counts as incomplete, so the next
+    # run is sent this change again.
+    try {
+        Move-SyncDirectory -Ctx $Ctx -From (Join-Path $Ctx.FilesRoot $oldPath) -To (Join-Path $Ctx.FilesRoot $newPath)
+    } catch [System.IO.IOException], [System.UnauthorizedAccessException] {
+        $Ctx.Stats.FoldersStuck.Add("$oldPath -> $newPath")
+        Write-LogJsonl -Level 'ERROR' -Event 'folder_move_fail' -DriveId $Ctx.DriveId -ItemId $id `
+            -Message "Could not move folder: $oldPath -> $newPath — $($_.Exception.GetBaseException().Message)"
+        return
+    }
+    Add-IndexRecord -Index $index -Record $record
     $Ctx.Stats.FoldersMoved++
     Write-LogJsonl -Level 'INFO' -Event 'folder_moved' -DriveId $Ctx.DriveId -ItemId $id -Message "Folder moved: $oldPath -> $newPath"
 }
@@ -793,8 +810,9 @@ function Sync-Library {
     .PARAMETER LegacyHashes
         id -> SHA-256 from the old manifest, carried over for adopted files.
     .OUTPUTS
-        Hashtable: Complete ($false if enumeration stopped early — the caller
-        must then keep its old delta link), DeltaLink, Stats, TotalFiles, and
+        Hashtable: Complete ($false if enumeration stopped early or a folder
+        could not be moved — the caller must then keep its old delta link),
+        DeltaLink, Stats, TotalFiles, and
         Pending (id -> Runs, Error, Since, Name) for files still failing.
     #>
     param(
@@ -831,6 +849,7 @@ function Sync-Library {
             Downloaded = 0; Bytes = [long]0; Skipped = 0; Adopted = 0; Archived = 0; Removed = 0; Gone = 0
             FoldersMoved = 0; WouldDownload = 0; WouldBytes = [long]0
             Failed = [System.Collections.Generic.List[object]]::new()
+            FoldersStuck = [System.Collections.Generic.List[string]]::new()   # "old -> new" of each folder that could not be moved
         }
         Shared       = [hashtable]::Synchronized(@{
             Queue    = [System.Collections.Concurrent.BlockingCollection[hashtable]]::new(256)
@@ -911,7 +930,7 @@ function Sync-Library {
             if (Test-SafeProp $page '@odata.deltaLink') { $newDelta = Get-SafeProp $page '@odata.deltaLink' }
             Invoke-SyncPump -Ctx $ctx
         }
-        if ($ctx.Fatal) { $complete = $false }
+        if ($ctx.Fatal -or $ctx.Stats.FoldersStuck.Count -gt 0) { $complete = $false }
         Wait-SyncIdle -Ctx $ctx
 
         # 3) A full scan lists everything that exists, so whatever the index
