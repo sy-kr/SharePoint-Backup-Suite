@@ -6,9 +6,9 @@
 
 .DESCRIPTION
     Routes commands to the appropriate backup tool:
-      spbackup.ps1 list    <command> [options]  → backup-lists.ps1
-      spbackup.ps1 loop    <command> [options]  → backup-loop.ps1
-      spbackup.ps1 library <command> [options]  → backup-library.ps1
+      spbackup.ps1 list    <command> [options]  → lib/backup-lists.ps1
+      spbackup.ps1 loop    <command> [options]  → lib/backup-loop.ps1
+      spbackup.ps1 library <command> [options]  → lib/backup-library.ps1
 
 .EXAMPLE
     pwsh ./spbackup.ps1 list backup --url "https://..." --list "Tasks" --out "./backup"
@@ -88,7 +88,7 @@ if ($args.Count -eq 0) {
 # On Windows the credentials normally live in Credential Manager (Setup.ps1);
 # environment variables, when set, take precedence.
 if ($IsWindows -and -not $env:TENANT_ID) {
-    . (Join-Path $PSScriptRoot 'Load-Credentials.ps1') -AllowMissing
+    . (Join-Path $PSScriptRoot 'lib' 'Load-Credentials.ps1') -AllowMissing
     $env:SMTP_PASSWORD = $null   # only the orchestrator sends email
 }
 
@@ -112,7 +112,7 @@ switch ($tool) {
         exit 0
     }
     'list' {
-        $scriptPath = Join-Path $PSScriptRoot 'backup-lists.ps1'
+        $scriptPath = Join-Path $PSScriptRoot 'lib' 'backup-lists.ps1'
         if (-not (Test-Path $scriptPath)) {
             Write-Error "backup-lists.ps1 not found at $scriptPath"
             exit 1
@@ -121,7 +121,7 @@ switch ($tool) {
         exit $LASTEXITCODE
     }
     'loop' {
-        $scriptPath = Join-Path $PSScriptRoot 'backup-loop.ps1'
+        $scriptPath = Join-Path $PSScriptRoot 'lib' 'backup-loop.ps1'
         if (-not (Test-Path $scriptPath)) {
             Write-Error "backup-loop.ps1 not found at $scriptPath"
             exit 1
@@ -130,7 +130,7 @@ switch ($tool) {
         exit $LASTEXITCODE
     }
     'library' {
-        $scriptPath = Join-Path $PSScriptRoot 'backup-library.ps1'
+        $scriptPath = Join-Path $PSScriptRoot 'lib' 'backup-library.ps1'
         if (-not (Test-Path $scriptPath)) {
             Write-Error "backup-library.ps1 not found at $scriptPath"
             exit 1

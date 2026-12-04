@@ -7,8 +7,8 @@
     Uses the Win32 CredRead API (P/Invoke, no external modules) to read
     Generic credentials stored by Setup.ps1.
 
-    Dot-source this from Run-Backups.ps1 before calling spbackup.ps1:
-        . "$PSScriptRoot\Load-Credentials.ps1"
+    Dot-sourced by Run-Backups.ps1, spbackup.ps1 and Setup.ps1:
+        . (Join-Path $PSScriptRoot 'lib' 'Load-Credentials.ps1')
 
     After execution, the following are set (if stored):
         $env:TENANT_ID
@@ -21,7 +21,7 @@
     or client ID is missing.
 
 .EXAMPLE
-    . .\Load-Credentials.ps1
+    . .\lib\Load-Credentials.ps1
 #>
 param([switch]$AllowMissing)
 

@@ -5,14 +5,14 @@
     Microsoft Loop Backup — export Loop pages to HTML, Markdown, and raw .loop files.
 
 .DESCRIPTION
-    Part of the SharePoint Backup suite. Can be invoked directly or via spbackup.ps1.
+    Part of the SharePoint Backup suite; run it through spbackup.ps1.
     Resolves Loop URLs (including loop.cloud.microsoft links), enumerates .loop pages,
     and exports them as HTML, Markdown, and/or raw .loop files.
 
 .EXAMPLE
-    pwsh ./backup-loop.ps1 backup --url "https://..." --out "./backup"
-    pwsh ./backup-loop.ps1 resolve --url "https://..."
-    pwsh ./backup-loop.ps1 verify --out "./backup"
+    pwsh ./spbackup.ps1 loop backup --url "https://..." --out "./backup"
+    pwsh ./spbackup.ps1 loop resolve --url "https://..."
+    pwsh ./spbackup.ps1 loop verify --out "./backup"
 #>
 
 Set-StrictMode -Version Latest
@@ -22,11 +22,11 @@ $ProgressPreference = 'SilentlyContinue'   # progress bars slow every download
 # ─────────────────────────────────────────────────────────────────────────────
 # Load shared libraries
 # ─────────────────────────────────────────────────────────────────────────────
-$script:ProjectRoot = $PSScriptRoot
-. (Join-Path $PSScriptRoot 'lib' 'Common.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'GraphAuth.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'GraphApi.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'SiteResolver.ps1')
+$script:ProjectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'Common.ps1')
+. (Join-Path $PSScriptRoot 'GraphAuth.ps1')
+. (Join-Path $PSScriptRoot 'GraphApi.ps1')
+. (Join-Path $PSScriptRoot 'SiteResolver.ps1')
 
 $script:TOOL_NAME        = 'spbackup loop'
 $script:LARGE_ITEM_THRESHOLD = 1000
@@ -1870,10 +1870,10 @@ function Show-LoopUsage {
 $($script:TOOL_NAME) — Microsoft Loop Backup
 
 USAGE:
-  pwsh ./backup-loop.ps1 backup --url "<URL>" --out "<dir>" [OPTIONS]
-  pwsh ./backup-loop.ps1 resolve --url "<URL>"
-  pwsh ./backup-loop.ps1 verify --out "<dir>"
-  pwsh ./backup-loop.ps1 diagnose [--url "<URL>"] [--verbose]
+  pwsh ./spbackup.ps1 loop backup --url "<URL>" --out "<dir>" [OPTIONS]
+  pwsh ./spbackup.ps1 loop resolve --url "<URL>"
+  pwsh ./spbackup.ps1 loop verify --out "<dir>"
+  pwsh ./spbackup.ps1 loop diagnose [--url "<URL>"] [--verbose]
 
   Or via the unified entry point:
   pwsh ./spbackup.ps1 loop backup --url "<URL>" --out "<dir>"

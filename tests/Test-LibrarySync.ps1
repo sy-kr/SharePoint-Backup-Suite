@@ -1,5 +1,5 @@
 #!/usr/bin/env pwsh
-# Tests for the library backup (backup-library.ps1 and lib/LibrarySync.ps1),
+# Tests for the library backup (lib/backup-library.ps1 and lib/LibrarySync.ps1),
 # run end-to-end against the fake Graph server in FakeGraph.ps1 — real
 # downloads, real worker runspaces, real files in a temp directory.
 #
@@ -9,7 +9,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 # Dot-sourcing loads the tool's functions without running a command.
-. (Join-Path (Split-Path -Parent $PSScriptRoot) 'backup-library.ps1')
+. (Join-Path (Split-Path -Parent $PSScriptRoot) 'lib' 'backup-library.ps1')
 . (Join-Path $PSScriptRoot 'FakeGraph.ps1')
 . (Join-Path $PSScriptRoot 'TestHelpers.ps1')
 
@@ -520,6 +520,45 @@ Test 'verify --repair queues damaged files, and the next backup downloads only t
     $script:ExitCode = 0
     Invoke-LibraryVerifyCommand -Opts @{ out = $t.Out } 6>$null
     Assert-Equal 0 $script:ExitCode 'clean again'
+    Stop-FakeGraph $w
+}
+
+Test 'tools/Run-Verify.ps1 checks every library in the config and queues what is damaged' {
+    $t = New-TestLibrary
+    $w = $t.World
+    Set-FakeItem $w A 'a.txt' -Content 'alpha'
+    Set-FakeItem $w B 'b.txt' -Content 'bravo'
+    $null = Invoke-BackupCommand $t
+    Set-Content -LiteralPath (Join-Path $t.Out 'files' 'b.txt') -Value 'brav0' -NoNewline   # same size, different content
+
+    $base   = Split-Path -Parent $t.Out
+    $config = Join-Path $base "verify-$(Split-Path -Leaf $t.Out).psd1"
+    Set-Content -LiteralPath $config -Value @"
+@{
+    BackupBase = '$base'
+    Jobs = @(
+        @{ Label = 'Good one';  Tool = 'library'; Url = 'https://contoso.sharepoint.com/sites/Team'; Library = 'Documents'; Out = '$(Split-Path -Leaf $t.Out)' }
+        @{ Label = 'Never run'; Tool = 'library'; Url = 'https://contoso.sharepoint.com/sites/Team'; Library = 'Other';     Out = 'no-such-backup' }
+        @{ Label = 'A list';    Tool = 'list';    Url = 'https://contoso.sharepoint.com/sites/Team'; List = 'Tasks';        Out = 'a-list' }
+    )
+}
+"@
+    $env:TENANT_ID = 'test'   # keeps spbackup.ps1 away from Credential Manager on Windows
+    try {
+        $null = & pwsh -NoProfile -File (Join-Path (Split-Path -Parent $PSScriptRoot) 'tools' 'Run-Verify.ps1') -Config $config
+        $exit = $LASTEXITCODE
+    } finally { $env:TENANT_ID = $null }
+    Assert-Equal 1 $exit 'exit code when a library has problems'
+    $logs = Join-Path $base 'orchestrator-logs'
+    $good = Get-Content -Raw -LiteralPath (Join-Path $logs 'verify-Good_one.log')
+    Assert-True ($good -match 'HASH MISMATCH: b\.txt' -and $good -match 'Queued for repair: 1') "damage is reported and queued in: $good"
+    Assert-True ((Get-Content -Raw -LiteralPath (Join-Path $logs 'verify-Never_run.log')) -match 'NOT VERIFIED') 'a library with no backup is reported, not fatal'
+    Assert-True (-not (Test-Path (Join-Path $logs 'verify-A_list.log'))) 'only library jobs are verified'
+
+    $before = Get-DownloadCount $t
+    $null = Invoke-BackupCommand $t
+    Assert-Equal ($before + 1) (Get-DownloadCount $t) 'the next backup downloads the damaged file again'
+    Assert-Equal 'bravo' (Get-BackedUp $t 'b.txt')
     Stop-FakeGraph $w
 }
 

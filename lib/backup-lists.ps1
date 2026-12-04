@@ -5,14 +5,14 @@
     Microsoft List Backup — export lists to CSV and download attachments.
 
 .DESCRIPTION
-    Part of the SharePoint Backup suite. Can be invoked directly or via spbackup.ps1.
+    Part of the SharePoint Backup suite; run it through spbackup.ps1.
     Exports Microsoft Lists to CSV and downloads all attachments using Microsoft Graph
     and SharePoint REST APIs.
 
 .EXAMPLE
-    pwsh ./backup-lists.ps1 backup --url "https://contoso.sharepoint.com/sites/team" --list "Tasks" --out "./backup"
-    pwsh ./backup-lists.ps1 enumerate --url "https://contoso.sharepoint.com/sites/team"
-    pwsh ./backup-lists.ps1 verify --out "./backup"
+    pwsh ./spbackup.ps1 list backup --url "https://contoso.sharepoint.com/sites/team" --list "Tasks" --out "./backup"
+    pwsh ./spbackup.ps1 list enumerate --url "https://contoso.sharepoint.com/sites/team"
+    pwsh ./spbackup.ps1 list verify --out "./backup"
 #>
 
 Set-StrictMode -Version Latest
@@ -22,11 +22,11 @@ $ProgressPreference = 'SilentlyContinue'   # progress bars slow every download
 # ─────────────────────────────────────────────────────────────────────────────
 # Load shared libraries
 # ─────────────────────────────────────────────────────────────────────────────
-$script:ProjectRoot = $PSScriptRoot
-. (Join-Path $PSScriptRoot 'lib' 'Common.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'GraphAuth.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'GraphApi.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'SiteResolver.ps1')
+$script:ProjectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'Common.ps1')
+. (Join-Path $PSScriptRoot 'GraphAuth.ps1')
+. (Join-Path $PSScriptRoot 'GraphApi.ps1')
+. (Join-Path $PSScriptRoot 'SiteResolver.ps1')
 
 $script:TOOL_NAME = 'spbackup list'
 
@@ -867,10 +867,10 @@ function Show-ListUsage {
 $($script:TOOL_NAME) — Microsoft List Backup
 
 USAGE:
-  pwsh ./backup-lists.ps1 backup --url "<URL>" --list "<name>" --out "<dir>" [OPTIONS]
-  pwsh ./backup-lists.ps1 enumerate --url "<URL>"
-  pwsh ./backup-lists.ps1 verify --out "<dir>"
-  pwsh ./backup-lists.ps1 diagnose [--url "<URL>"] [--verbose]
+  pwsh ./spbackup.ps1 list backup --url "<URL>" --list "<name>" --out "<dir>" [OPTIONS]
+  pwsh ./spbackup.ps1 list enumerate --url "<URL>"
+  pwsh ./spbackup.ps1 list verify --out "<dir>"
+  pwsh ./spbackup.ps1 list diagnose [--url "<URL>"] [--verbose]
 
   Or via the unified entry point:
   pwsh ./spbackup.ps1 list backup --url "<URL>" --list "<name>" --out "<dir>"

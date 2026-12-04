@@ -14,7 +14,7 @@
 
     Credentials come from environment variables (TENANT_ID, CLIENT_ID,
     CERT_THUMBPRINT or CERT_PATH, SMTP_PASSWORD).  On Windows, if TENANT_ID is not already
-    set, they are loaded from Credential Manager via Load-Credentials.ps1.
+    set, they are loaded from Credential Manager via lib/Load-Credentials.ps1.
 
     By default (interactive), job output is streamed to both the console and
     per-job log files via Tee-Object, so --verbose output is visible in real
@@ -221,7 +221,7 @@ $Smtp       = $cfg.Smtp
 # Credentials come from the environment.  On Windows, fall back to Credential
 # Manager when they have not been set by the caller.
 if ($IsWindows -and -not $env:TENANT_ID) {
-    . (Join-Path $PSScriptRoot 'Load-Credentials.ps1')
+    . (Join-Path $PSScriptRoot 'lib' 'Load-Credentials.ps1')
 }
 
 # Take the SMTP password out of the environment, so the backup jobs and the

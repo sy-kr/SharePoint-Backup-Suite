@@ -37,9 +37,8 @@ spbackup-task.xml
 .env
 *.env
 
-# ── Miscellaneous ──────────────────────────────────────
+# ── Local working files: deploy bundles, server logs, old scripts ───────
+local/
 prod_backup_prog.zip
 logs/
-DFS02/
-# ── Deployment bundles ──────────────────────────────────────────────────
 spbackup-deploy*.zip

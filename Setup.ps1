@@ -215,8 +215,8 @@ function Show-AppRegistrationHelp {
     Write-Host '  3. API permissions > Add a permission > Microsoft Graph > Application permissions.'
     Write-Host '     Add Sites.Read.All and Files.Read.All, then click "Grant admin consent".'
     Write-Host '       - Lists with attachments also need SharePoint > Application permissions > Sites.Read.All.'
-    Write-Host '       - Loop workspaces need one more command: see "SharePoint Embedded" in README.md.'
-    Write-Host '       - README.md also describes a narrower alternative, Sites.Selected.'
+    Write-Host '       - Loop workspaces need one more command: see "SharePoint Embedded" in docs\app-registration.md.'
+    Write-Host '       - That page also describes a narrower alternative, Sites.Selected.'
     Write-Host '  4. The Overview page shows the two IDs asked for next.'
     Write-Host ''
 }
@@ -268,7 +268,7 @@ function Test-SignIn {
         return @{ Ok = $true; Roles = $roles; Problem = '' }
     }
     if ('Sites.Selected' -in $roles) {
-        Write-Ok 'Permission: Sites.Selected (the app reads only the sites you grant it; see README.md)'
+        Write-Ok 'Permission: Sites.Selected (the app reads only the sites you grant it; see docs\app-registration.md)'
         return @{ Ok = $true; Roles = $roles; Problem = '' }
     }
     $missing = @(if (-not $sites) { 'Sites.Read.All' }; if (-not $files) { 'Files.Read.All' })
@@ -691,7 +691,7 @@ if ($MyInvocation.InvocationName -ne '.') {
     # makes PowerShell refuse to run them outside this setup.
     Get-ChildItem -LiteralPath $PSScriptRoot -Recurse -File | Where-Object Extension -in '.ps1', '.psd1' |
         Unblock-File -ErrorAction SilentlyContinue
-    . (Join-Path $PSScriptRoot 'Load-Credentials.ps1') -AllowMissing   # defines [CredManager]
+    . (Join-Path $PSScriptRoot 'lib' 'Load-Credentials.ps1') -AllowMissing   # defines [CredManager]
     $env:SMTP_PASSWORD = $null
     Invoke-Setup
 }

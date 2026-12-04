@@ -6,17 +6,17 @@
     previous versions and deleted files for a retention period.
 
 .DESCRIPTION
-    Part of the SharePoint Backup suite. Can be invoked directly or via spbackup.ps1.
+    Part of the SharePoint Backup suite; run it through spbackup.ps1.
     Downloads a document library through Microsoft Graph with parallel workers,
     then keeps it up to date from the delta feed.  A run can be interrupted at
     any point and the next one carries on.  The engine and the on-disk layout
     are described in lib/LibrarySync.ps1.
 
 .EXAMPLE
-    pwsh ./backup-library.ps1 backup --url "https://contoso.sharepoint.com/sites/team" --library "Documents" --out "./backup"
-    pwsh ./backup-library.ps1 enumerate --url "https://contoso.sharepoint.com/sites/team"
-    pwsh ./backup-library.ps1 discover
-    pwsh ./backup-library.ps1 verify --out "./backup" --sample 5
+    pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/team" --library "Documents" --out "./backup"
+    pwsh ./spbackup.ps1 library enumerate --url "https://contoso.sharepoint.com/sites/team"
+    pwsh ./spbackup.ps1 library discover
+    pwsh ./spbackup.ps1 library verify --out "./backup" --sample 5
 #>
 
 Set-StrictMode -Version Latest
@@ -26,13 +26,13 @@ $ProgressPreference = 'SilentlyContinue'   # progress bars slow every download
 # ─────────────────────────────────────────────────────────────────────────────
 # Load shared libraries
 # ─────────────────────────────────────────────────────────────────────────────
-$script:ProjectRoot = $PSScriptRoot
-. (Join-Path $PSScriptRoot 'lib' 'Common.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'GraphAuth.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'GraphApi.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'SiteResolver.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'LibraryWorker.ps1')
-. (Join-Path $PSScriptRoot 'lib' 'LibrarySync.ps1')
+$script:ProjectRoot = Split-Path -Parent $PSScriptRoot
+. (Join-Path $PSScriptRoot 'Common.ps1')
+. (Join-Path $PSScriptRoot 'GraphAuth.ps1')
+. (Join-Path $PSScriptRoot 'GraphApi.ps1')
+. (Join-Path $PSScriptRoot 'SiteResolver.ps1')
+. (Join-Path $PSScriptRoot 'LibraryWorker.ps1')
+. (Join-Path $PSScriptRoot 'LibrarySync.ps1')
 
 $script:TOOL_NAME           = 'spbackup library'
 $script:DEFAULT_RETAIN_DAYS = 180
@@ -618,11 +618,11 @@ function Show-LibraryUsage {
 $($script:TOOL_NAME) — SharePoint Document Library Backup
 
 USAGE:
-  pwsh ./backup-library.ps1 backup --url "<URL>" --library "<name>" --out "<dir>" [OPTIONS]
-  pwsh ./backup-library.ps1 enumerate --url "<URL>"
-  pwsh ./backup-library.ps1 discover [--as-config]
-  pwsh ./backup-library.ps1 verify --out "<dir>" [--sample <percent>] [--repair]
-  pwsh ./backup-library.ps1 diagnose [--url "<URL>"] [--verbose]
+  pwsh ./spbackup.ps1 library backup --url "<URL>" --library "<name>" --out "<dir>" [OPTIONS]
+  pwsh ./spbackup.ps1 library enumerate --url "<URL>"
+  pwsh ./spbackup.ps1 library discover [--as-config]
+  pwsh ./spbackup.ps1 library verify --out "<dir>" [--sample <percent>] [--repair]
+  pwsh ./spbackup.ps1 library diagnose [--url "<URL>"] [--verbose]
 
   Or via the unified entry point:
   pwsh ./spbackup.ps1 library backup --url "<URL>" --library "<name>" --out "<dir>"

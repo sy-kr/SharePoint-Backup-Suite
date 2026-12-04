@@ -68,7 +68,7 @@ precedence. Check the result at any time with
 Task Scheduler --> pwsh Run-Backups.ps1 -Headless
                    |
                    +--> backup-config.psd1 (jobs, output, SMTP)
-                   +--> Load-Credentials.ps1
+                   +--> lib/Load-Credentials.ps1
                    |    (Credential Manager -> env vars)
                    |
                    +--> spbackup.ps1 <tool> backup ...   (per job)
@@ -137,9 +137,14 @@ Get-Content (Get-ChildItem "<BackupBase>\orchestrator-logs\job-*.log" | Sort-Obj
 A scheduled start while it is still running does nothing, and the schedule
 takes over once the first run has finished.
 
+To check a finished backup, `tools\Run-Verify.ps1` verifies every library in
+the config (see [Backup Verification](commands.md#backup-verification)). A full
+check can take days, so run it from a second scheduled task with the same
+settings as the backup task, not in a console.
+
 The next two or three runs usually download a large share of the Office
 files again. That is SharePoint re-tagging them, not a fault; see
-[Office files and sensitivity labels](../README.md#office-files-and-sensitivity-labels).
+[Office files and sensitivity labels](office-files.md).
 
 ---
 

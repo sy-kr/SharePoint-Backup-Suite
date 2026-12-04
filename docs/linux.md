@@ -7,7 +7,7 @@ to the cross-platform `Run-Backups.ps1` orchestrator.
 ## Quick start
 
 1. Copy `backup-config.example.psd1` to `backup-config.psd1` and edit it
-   (see [Scheduling](../README.md#scheduling) in the main README)
+   (see [Scheduled backups and the config file](scheduling.md))
 2. Create the credential env file
 3. Test interactively: `set -a; . /etc/spbackup/env; set +a; pwsh -NoProfile -File Run-Backups.ps1`
 4. Add a cron entry (or systemd timer)
@@ -41,8 +41,8 @@ sudo chown root:root /etc/spbackup/env
 > needed when `Smtp.User` is set in the config.
 
 Authentication is by certificate: place a PFX at `certs/spbackup.pfx`, readable
-only by the backup user (see [Certificate](../README.md#certificate) in the
-main README). If it lives elsewhere or has a password, add `CERT_PATH` /
+only by the backup user (see [Certificate](app-registration.md#certificate)).
+If it lives elsewhere or has a password, add `CERT_PATH` /
 `CERT_PASSWORD` to the env file.
 
 If your env file is somewhere other than `/etc/spbackup/env`, override it:
