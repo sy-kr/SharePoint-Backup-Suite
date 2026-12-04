@@ -225,7 +225,8 @@ function Get-SignInHint {
     <# A plain-language cause for the common Entra sign-in errors ('' if unknown). #>
     param([string]$Message)
     switch -Regex ($Message) {
-        'AADSTS700027' { return 'The certificate is not on this app registration. Upload the .cer file under Certificates & secrets > Certificates; a new upload can take a minute to work.' }
+        'AADSTS700027' { return 'The certificate is not on this app registration, or not yet. Upload the .cer file under Certificates & secrets > Certificates. ' +
+                                'If you have just uploaded it, wait: a new certificate can take up to 5 minutes to work, so retry every minute or so.' }
         'AADSTS700016' { return 'No app with that Application (client) ID exists in this tenant. Check both IDs.' }
         'AADSTS90002'  { return 'No tenant has that Directory (tenant) ID. Check it.' }
     }
