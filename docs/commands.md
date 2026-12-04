@@ -62,6 +62,11 @@ pwsh ./spbackup.ps1 loop <command> [options]
 | `diagnose` | Check auth, decode JWT, test Graph / SPE access |
 | `setup-venv` | Force-(re)create Python venv (auto-created on first backup) |
 
+Markdown export is on by default and needs Python 3.8+ on the PATH (the venv
+and its dependencies are set up on the first run) or, failing that, Pandoc.
+With neither, the backup stops with an error; pass `--html` on its own to
+export HTML only.
+
 <details>
 <summary><strong>Backup options</strong></summary>
 

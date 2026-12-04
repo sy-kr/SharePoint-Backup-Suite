@@ -1,16 +1,38 @@
-# Linux Scheduling
+# Linux: Setup and Scheduling
 
-Run backups automatically on Linux using `run-backups.sh` + cron (or systemd
-timers).  The shell script loads credentials from an env file, then hands off
-to the cross-platform `Run-Backups.ps1` orchestrator.
+On Linux the backups are run by `run-backups.sh` from cron or a systemd timer.
+The shell script loads credentials from an env file, then hands off to
+`Run-Backups.ps1`, the same orchestrator Windows uses.
 
 ## Quick start
 
-1. Copy `backup-config.example.psd1` to `backup-config.psd1` and edit it
-   (see [Scheduled backups and the config file](scheduling.md))
-2. Create the credential env file
-3. Test interactively: `set -a; . /etc/spbackup/env; set +a; pwsh -NoProfile -File Run-Backups.ps1`
-4. Add a cron entry (or systemd timer)
+1. Install [PowerShell 7](https://learn.microsoft.com/powershell/scripting/install/linux-overview)
+   and get the code:
+
+   ```bash
+   git clone https://github.com/sy-kr/unified_sharepoint_backup.git /opt/spbackup
+   cd /opt/spbackup
+   ```
+
+2. Create the app registration and a certificate, and put the PFX at
+   `certs/spbackup.pfx`: see [App registration](app-registration.md).
+3. Copy `backup-config.example.psd1` to `backup-config.psd1` and add your jobs
+   (see [Scheduled backups and the config file](scheduling.md)).
+4. Create the [credential env file](#credential-env-file).
+5. Test it. The dry run lists what each job would back up without downloading
+   anything:
+
+   ```bash
+   set -a; . /etc/spbackup/env; set +a
+   pwsh -NoProfile -File Run-Backups.ps1 -DryRun
+   pwsh -NoProfile -File Run-Backups.ps1
+   ```
+
+6. Schedule `run-backups.sh` with [cron](#cron) or a
+   [systemd timer](#systemd-timer-alternative-to-cron).
+
+To run a single backup by hand instead, export `TENANT_ID` and `CLIENT_ID` and
+call `spbackup.ps1` directly; see the [command reference](commands.md).
 
 > **Interactive vs headless:** Running `Run-Backups.ps1` directly shows all
 > job output (including `--verbose`) in the console.  The `run-backups.sh`
