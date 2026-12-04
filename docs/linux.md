@@ -10,7 +10,7 @@ The shell script loads credentials from an env file, then hands off to
    and get the code:
 
    ```bash
-   git clone https://github.com/sy-kr/unified_sharepoint_backup.git /opt/spbackup
+   git clone https://github.com/sy-kr/SharePoint-Backup-Suite.git /opt/spbackup
    cd /opt/spbackup
    ```
 
