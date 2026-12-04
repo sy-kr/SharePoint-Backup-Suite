@@ -168,14 +168,43 @@ function Invoke-LibraryEnumerateCommand {
         -Message "Found $($drives.Count) document library/libraries"
 }
 
+function Get-SiteSubsites {
+    <# Every subsite below a site, at any depth.  $Seen holds the site IDs already returned. #>
+    param([string]$SiteId, [System.Collections.Generic.HashSet[string]]$Seen)
+    $uri = "$($script:GRAPH_BASE)/sites/$SiteId/sites?`$select=id,displayName,webUrl"
+    while ($uri) {
+        $page = Invoke-GraphRequest -Uri $uri -SiteId $SiteId
+        foreach ($subsite in @(if (Test-SafeProp $page 'value') { $page.value })) {
+            $id = [string](Get-SafeProp $subsite 'id')
+            if (-not $id -or -not $Seen.Add($id)) { continue }
+            $subsite
+            Get-SiteSubsites -SiteId $id -Seen $Seen
+        }
+        $uri = Get-SafeProp $page '@odata.nextLink'
+    }
+}
+
+function Get-UrlFolderSegments {
+    <# The path of a SharePoint address as folder names: '/sites/a/b%20c' -> 'sites', 'a', 'b c'. #>
+    param([string]$Url)
+    return @(([uri]$Url).AbsolutePath -split '/' | Where-Object { $_ } |
+             ForEach-Object { ConvertTo-SafeSegment ([System.Uri]::UnescapeDataString($_)) })
+}
+
 function Invoke-LibraryDiscoverCommand {
     <#
     .SYNOPSIS
-        List every SharePoint site and document library the app can see.
-        With --as-config, print them as a .psd1 file of candidate jobs, to
-        pick from and copy into backup-config.psd1.
+        List every SharePoint site, subsite and document library the app can
+        see.  With --as-config, print them as a .psd1 file of candidate jobs,
+        to pick from and copy into backup-config.psd1.
+    .DESCRIPTION
         Read-only.  Needs tenant-wide Sites.Read.All; it cannot work with
         Sites.Selected, which by design hides the list of sites.
+
+        Each job's output folder is the path of the library's address:
+        https://contoso.sharepoint.com/sites/team/Shared%20Documents goes to
+        sites\team\Shared Documents.  Addresses are unique and do not change
+        when a site or library is renamed, so neither do the folders.
     #>
     [CmdletBinding()]
     param([hashtable]$Opts)
@@ -191,48 +220,84 @@ function Invoke-LibraryDiscoverCommand {
         $uri = Get-SafeProp $page '@odata.nextLink'
     }
 
+    $separator = [System.IO.Path]::DirectorySeparatorChar
+    $seen      = [System.Collections.Generic.HashSet[string]]::new()
+    $unread    = [System.Collections.Generic.List[string]]::new()   # sites whose subsites or libraries could not be listed
+    foreach ($site in $sites) { [void]$seen.Add([string](Get-SafeProp $site 'id')) }
+
     $found = foreach ($site in $sites) {
-        $siteId = Get-SafeProp $site 'id'
+        $siteId   = Get-SafeProp $site 'id'
+        $url      = [string](Get-SafeProp $site 'webUrl')
+        $embedded = $url -match '/contentstorage/'   # Loop workspaces and other app-owned storage: not document libraries
+
         $usedBytes = $null
         try {
             $quota = Get-SafeProp (Invoke-GraphRequest -Uri "$($script:GRAPH_BASE)/sites/$siteId/drive?`$select=quota" -SiteId $siteId) 'quota'
             $usedBytes = Get-SafeProp $quota 'used'
         } catch { }
-        $libraries = try { @(Get-SiteDocumentLibraries -SiteId $siteId) } catch { @() }
-        $url = [string](Get-SafeProp $site 'webUrl')
+
+        $webs = @($site)
+        if (-not $embedded) {
+            try { $webs += @(Get-SiteSubsites -SiteId $siteId -Seen $seen | Sort-Object { [string](Get-SafeProp $_ 'webUrl') }) }
+            catch { $unread.Add("$url (subsites)") }
+        }
         [pscustomobject]@{
             Name      = [string](Get-SafeProp $site 'displayName')
             Url       = $url
             UsedBytes = [long]($usedBytes ?? 0)
-            Libraries = @($libraries | ForEach-Object { Get-SafeProp $_ 'name' })
-            # Loop workspaces and other app-owned storage: not document libraries.
-            Embedded  = $url -match '/contentstorage/'
+            Embedded  = $embedded
+            Webs      = @(foreach ($web in $webs) {
+                $webUrl    = [string](Get-SafeProp $web 'webUrl')
+                $name      = [string](Get-SafeProp $web 'displayName')
+                $libraries = try { @(Get-SiteDocumentLibraries -SiteId (Get-SafeProp $web 'id')) } catch { $unread.Add($webUrl); @() }
+                [pscustomobject]@{
+                    Name      = if ($name) { $name } else { ([uri]$webUrl).Host }   # the tenant's root site may have no name
+                    Url       = $webUrl
+                    IsSubsite = $webUrl -ne $url
+                    Libraries = @(foreach ($library in $libraries) {
+                        $title   = [string](Get-SafeProp $library 'name')
+                        $address = [string](Get-SafeProp $library 'webUrl')
+                        # A library always has an address; the title is only a fallback.
+                        $folders = @(if ($address) { Get-UrlFolderSegments $address })
+                        if ($folders.Count -eq 0) { $folders = @(Get-UrlFolderSegments $webUrl) + (ConvertTo-SafeSegment $title) }
+                        [pscustomobject]@{ Title = $title; Out = $folders -join $separator }
+                    })
+                }
+            })
         }
     }
     $found = @($found | Sort-Object UsedBytes -Descending)
     $sharePoint = @($found | Where-Object { -not $_.Embedded })
     $embedded   = @($found | Where-Object { $_.Embedded })
+    $subsites   = @($sharePoint.Webs | Where-Object IsSubsite).Count
 
     if ($asConfig) {
         $quote  = { param($text) "'" + ([string]$text).Replace("'", "''") + "'" }
         $labels = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
+        $outs   = [System.Collections.Generic.HashSet[string]]::new([System.StringComparer]::OrdinalIgnoreCase)
         Write-Output "# Document libraries found by 'library discover' on $((Get-Date).ToString('yyyy-MM-dd'))."
         Write-Output '# Copy the jobs you want into the Jobs list of backup-config.psd1.'
-        Write-Output '# Sites are listed largest first.  Sizes are per site: every library in it,'
-        Write-Output '# including version history, so the backup itself will be smaller.'
+        Write-Output '# Sites are listed largest first.  Sizes are per site: every library in it and'
+        Write-Output '# in its subsites, including version history, so the backup itself will be smaller.'
+        Write-Output '# Each output folder is the path of the library''s address, which stays the same'
+        Write-Output '# if the site or library is renamed.'
         Write-Output '@{'
         Write-Output '    Jobs = @('
         foreach ($site in $sharePoint) {
-            if ($site.Libraries.Count -eq 0) { continue }
-            # The last part of the site URL is unique, which display names are not.
-            $siteKey = ConvertTo-SafeSegment ([System.Uri]::UnescapeDataString(($site.Url.TrimEnd('/') -split '/')[-1]))
+            if (@($site.Webs.Libraries).Count -eq 0) { continue }
             Write-Output ''
-            Write-Output ('        # {0} - {1:N1} GB - {2}' -f $site.Name, ($site.UsedBytes / 1GB), $site.Url)
-            foreach ($library in $site.Libraries) {
-                $label = "$($site.Name) - $library"
-                if (-not $labels.Add($label)) { $label = "$label ($siteKey)"; [void]$labels.Add($label) }
-                $out = Join-Path $siteKey (ConvertTo-SafeSegment $library)
-                Write-Output "        @{ Label = $(& $quote $label); Tool = 'library'; Url = $(& $quote $site.Url); Library = $(& $quote $library); Out = $(& $quote $out) }"
+            Write-Output ('        # {0} - {1:N1} GB - {2}' -f $site.Webs[0].Name, ($site.UsedBytes / 1GB), $site.Url)
+            foreach ($web in $site.Webs) {
+                if ($web.Libraries.Count -eq 0) { continue }
+                if ($web.IsSubsite) { Write-Output "        #   Subsite: $($web.Name) - $($web.Url)" }
+                foreach ($library in $web.Libraries) {
+                    # Addresses are unique, but two can differ only in characters a folder name cannot hold.
+                    $out = $library.Out
+                    for ($n = 2; -not $outs.Add($out); $n++) { $out = "$($library.Out) ($n)" }
+                    $label = "$($web.Name) - $($library.Title)"
+                    if (-not $labels.Add($label)) { $label = "$label ($out)"; [void]$labels.Add($label) }
+                    Write-Output "        @{ Label = $(& $quote $label); Tool = 'library'; Url = $(& $quote $web.Url); Library = $(& $quote $library.Title); Out = $(& $quote $out) }"
+                }
             }
         }
         Write-Output '    )'
@@ -243,20 +308,33 @@ function Invoke-LibraryDiscoverCommand {
             Write-Output "# backed up with Tool = 'loop' and the workspace URL from the browser."
             foreach ($site in $embedded) { Write-Output "#   $($site.Name)" }
         }
+        if ($unread.Count -gt 0) {
+            Write-Output ''
+            Write-Output '# INCOMPLETE: these could not be read, so their libraries are missing above.'
+            foreach ($url in $unread) { Write-Output "#   $url" }
+        }
         return
     }
 
     Write-Host ''
-    Write-Host "$($sharePoint.Count) site(s), largest first.  Sizes are per site (all libraries, including version history)." -ForegroundColor Cyan
+    Write-Host "$($sharePoint.Count) site(s) and $subsites subsite(s), largest first.  Sizes are per site (all libraries, subsites and version history)." -ForegroundColor Cyan
     Write-Host ''
     foreach ($site in $sharePoint) {
-        Write-Host ('{0,10:N1} GB  {1}' -f ($site.UsedBytes / 1GB), $site.Name) -ForegroundColor White
-        Write-Host "               $($site.Url)" -ForegroundColor DarkGray
-        foreach ($library in $site.Libraries) { Write-Host "               - $library" }
+        Write-Host ('{0,10:N1} GB  {1}' -f ($site.UsedBytes / 1GB), $site.Webs[0].Name) -ForegroundColor White
+        foreach ($web in $site.Webs) {
+            if ($web.IsSubsite) { Write-Host "               Subsite: $($web.Name)" -ForegroundColor White }
+            Write-Host "               $($web.Url)" -ForegroundColor DarkGray
+            foreach ($library in $web.Libraries) { Write-Host "               - $($library.Title)" }
+        }
     }
     if ($embedded.Count -gt 0) {
         Write-Host ''
         Write-Host "Also found $($embedded.Count) app-owned storage container(s), such as Loop workspaces: $(($embedded.Name) -join ', ')" -ForegroundColor DarkGray
+    }
+    if ($unread.Count -gt 0) {
+        Write-Host ''
+        Write-Host "INCOMPLETE: $($unread.Count) site(s) could not be read, so their libraries are missing above:" -ForegroundColor Yellow
+        foreach ($url in $unread) { Write-Host "  $url" -ForegroundColor Yellow }
     }
     Write-Host ''
     Write-Host 'To get these as jobs to pick from:  library discover --as-config > backup-config-auto.psd1' -ForegroundColor DarkGray
@@ -630,7 +708,7 @@ USAGE:
 COMMANDS:
   backup      Mirror a document library to <dir>/files
   enumerate   List the document libraries in one SharePoint site
-  discover    List every site and library the app can see (needs Sites.Read.All).
+  discover    List every site, subsite and library the app can see (needs Sites.Read.All).
               --as-config prints them as jobs:  discover --as-config > backup-config-auto.psd1
   verify      Check the backup against its index.  --repair queues the files
               that fail, so the next backup downloads them again

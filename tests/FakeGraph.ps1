@@ -116,10 +116,13 @@ while ($World.Listener.IsListening) {
             $body = @{ value = @($World.Sites) }
         } elseif ($path -match '/v1\.0/sites/([^/]+)/drive$') {
             $body = @{ quota = @{ used = $World.SiteUsed[$Matches[1]] } }
+        } elseif ($path -match '/v1\.0/sites/([^/]+)/sites$') {
+            $body = @{ value = @(if ($World.Subsites.ContainsKey($Matches[1])) { $World.Subsites[$Matches[1]] }) }
         } elseif ($path -match '/v1\.0/sites/[^/]+:/') {
             $body = @{ id = 'SITE'; displayName = 'Team'; name = 'Team'; webUrl = 'https://contoso.sharepoint.com/sites/Team' }
-        } elseif ($path -match '/v1\.0/sites/[^/]+/drives$') {
-            $body = @{ value = @(@{ id = 'D'; name = 'Documents'; driveType = 'documentLibrary'; webUrl = 'https://contoso.sharepoint.com/sites/Team/Shared%20Documents' }) }
+        } elseif ($path -match '/v1\.0/sites/([^/]+)/drives$') {
+            $body = if ($World.SiteDrives.ContainsKey($Matches[1])) { @{ value = @($World.SiteDrives[$Matches[1]]) } }
+                    else { @{ value = @(@{ id = 'D'; name = 'Documents'; driveType = 'documentLibrary'; webUrl = 'https://contoso.sharepoint.com/sites/Team/Shared%20Documents' }) } }
         } else {
             $status = 404; $body = @{ error = @{ code = 'notFound'; message = "no route for $path" } }
         }
@@ -161,6 +164,8 @@ function New-FakeGraph {
         HideFromDelta      = [System.Collections.ArrayList]::Synchronized([System.Collections.ArrayList]::new())
         Sites              = @()                               # what getAllSites returns
         SiteUsed           = [hashtable]::Synchronized(@{})    # site id -> bytes used
+        Subsites           = [hashtable]::Synchronized(@{})    # site id -> its direct subsites
+        SiteDrives         = [hashtable]::Synchronized(@{})    # site id -> its libraries (default: one, 'Documents')
         PageSize           = 3
         OmitPaths          = $true     # as SharePoint may: no parentReference.path
         ContentDelayMs     = 0

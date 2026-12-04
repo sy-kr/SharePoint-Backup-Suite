@@ -114,7 +114,7 @@ pwsh ./spbackup.ps1 library <command> [options]
 |---------|-------------|
 | `backup` | Mirror a document library to disk, keeping previous versions and deleted files |
 | `enumerate` | List all document libraries (drives) in a SharePoint site |
-| `discover` | List every site and library the app can see; `--as-config` prints them as config jobs |
+| `discover` | List every site, subsite and library the app can see; `--as-config` prints them as config jobs |
 | `verify` | Check every file exists with the recorded size, and re-hash them (`--sample <percent>` to spot-check, `--repair` to have the next backup re-download any that fail) |
 | `diagnose` | Check auth, decode JWT, test Graph API + drive access |
 
@@ -175,10 +175,16 @@ pwsh ./spbackup.ps1 library backup --url "https://contoso.sharepoint.com/sites/t
 # Spot-check 5% of the backed-up files against their recorded hashes
 pwsh ./spbackup.ps1 library verify --out ./backup/docs --sample 5
 
-# List every site and library in the tenant as candidate jobs, to pick from
-# and copy into backup-config.psd1
+# List every site, subsite and library in the tenant as candidate jobs, to
+# pick from and copy into backup-config.psd1
 pwsh ./spbackup.ps1 library discover --as-config > backup-config-auto.psd1
 ```
+
+`discover --as-config` gives each job an output folder that is the path of the
+library's address: `https://contoso.sharepoint.com/sites/team/Shared%20Documents`
+goes to `sites\team\Shared Documents`. An address is unique and does not change
+when a site or library is renamed, so running discovery again later gives the
+same folders. A library is still named in the job by its title.
 
 ---
 

@@ -585,26 +585,51 @@ Test 'compacting the index keeps a file''s record when a failure was recorded af
     Stop-FakeGraph $t.World
 }
 
-Test 'discover --as-config writes jobs that load as a config file, largest site first' {
+Test 'discover --as-config lists subsites too, and names each output folder after the library address' {
     $t = New-TestLibrary
     $w = $t.World
+    $h = 'https://contoso.sharepoint.com'
     $w.Sites = @(
-        @{ id = 'S1'; displayName = 'Small site';          webUrl = 'https://contoso.sharepoint.com/sites/Small' }
-        @{ id = 'S2'; displayName = "Director's Office";   webUrl = 'https://contoso.sharepoint.com/teams/Directors%20Office' }
-        @{ id = 'S3'; displayName = 'Team wiki';           webUrl = 'https://contoso.sharepoint.com/contentstorage/CSP_123' }
-        @{ id = 'S4'; displayName = 'Someone';             webUrl = 'https://contoso-my.sharepoint.com/personal/someone'; isPersonalSite = $true }
+        @{ id = 'S1'; displayName = 'Small site';        webUrl = "$h/sites/Small" }
+        @{ id = 'S2'; displayName = "Director's Office"; webUrl = "$h/teams/Directors%20Office" }
+        @{ id = 'S3'; displayName = 'Team wiki';         webUrl = "$h/contentstorage/CSP_123" }
+        @{ id = 'S4'; displayName = 'Someone';           webUrl = 'https://contoso-my.sharepoint.com/personal/someone'; isPersonalSite = $true }
+        @{ id = 'S5'; displayName = 'Intranet';          webUrl = "$h/sites/intranet" }
+        @{ id = 'S6'; displayName = 'Small site';        webUrl = "$h/teams/Small" }
     )
-    $w.SiteUsed['S1'] = 1GB; $w.SiteUsed['S2'] = 50GB; $w.SiteUsed['S3'] = 2GB
+    $w.SiteUsed['S1'] = 1GB; $w.SiteUsed['S2'] = 50GB; $w.SiteUsed['S3'] = 2GB; $w.SiteUsed['S5'] = 10GB
+    # Intranet > Team (no libraries of its own) > Wellness, whose library has a title unlike its address.
+    $w.Subsites['S5'] = @(@{ id = 'T1'; displayName = 'Team';     webUrl = "$h/sites/intranet/Team" })
+    $w.Subsites['T1'] = @(@{ id = 'W1'; displayName = 'Wellness'; webUrl = "$h/sites/intranet/Team/wellness" })
+    $library = { param($title, $address) @{ id = "D-$address"; name = $title; driveType = 'documentLibrary'; webUrl = "$h$address" } }
+    $w.SiteDrives['S1'] = @(& $library 'Documents' '/sites/Small/Shared%20Documents')
+    $w.SiteDrives['S2'] = @(& $library 'Documents' '/teams/Directors%20Office/Shared%20Documents')
+    $w.SiteDrives['S5'] = @(& $library 'Documents' '/sites/intranet/Documents')
+    $w.SiteDrives['S6'] = @(& $library 'Documents' '/teams/Small/Shared%20Documents')
+    $w.SiteDrives['T1'] = @()
+    $w.SiteDrives['W1'] = @(& $library 'Admin' '/sites/intranet/Team/wellness/Documents')
 
     $file = Join-Path $t.Out 'backup-config-auto.psd1'
     Invoke-LibraryDiscoverCommand -Opts @{ 'as-config' = $true } | Set-Content -LiteralPath $file
     $jobs = @((Import-PowerShellDataFile -LiteralPath $file).Jobs)
+    $path = { [System.IO.Path]::Combine([string[]]$args) }
 
-    Assert-Equal 2 $jobs.Count 'jobs (the Loop container and the OneDrive are left out)'
+    Assert-Equal 5 $jobs.Count 'jobs (the Loop container and the OneDrive are left out)'
     Assert-Equal "Director's Office - Documents" $jobs[0].Label 'largest site first, apostrophe intact'
-    Assert-Equal 'https://contoso.sharepoint.com/teams/Directors%20Office' $jobs[0].Url
-    Assert-Equal (Join-Path 'Directors Office' 'Documents') $jobs[0].Out 'output folder from the site URL'
-    Assert-True ((Get-Content -Raw $file) -match '#   Team wiki') 'the Loop container is mentioned in a comment'
+    Assert-Equal "$h/teams/Directors%20Office" $jobs[0].Url
+    Assert-Equal (& $path 'teams' 'Directors Office' 'Shared Documents') $jobs[0].Out 'output folder is the library address'
+
+    Assert-Equal 'Intranet - Documents' $jobs[1].Label 'a site is followed by its subsites'
+    Assert-Equal 'Wellness - Admin' $jobs[2].Label 'a subsite two levels down'
+    Assert-Equal "$h/sites/intranet/Team/wellness" $jobs[2].Url 'the job points at the subsite'
+    Assert-Equal 'Admin' $jobs[2].Library 'by title'
+    Assert-Equal (& $path 'sites' 'intranet' 'Team' 'wellness' 'Documents') $jobs[2].Out 'folder from the address, not the title'
+
+    Assert-Equal 5 @($jobs.Label | Sort-Object -Unique).Count 'labels are unique, though two sites share a name'
+    Assert-Equal 5 @($jobs.Out | Sort-Object -Unique).Count 'output folders are unique'
+    $text = Get-Content -Raw $file
+    Assert-True ($text -match '#   Subsite: Wellness') 'the subsite is named in a comment'
+    Assert-True ($text -match '#   Team wiki') 'the Loop container is mentioned in a comment'
     Stop-FakeGraph $w
 }
 
