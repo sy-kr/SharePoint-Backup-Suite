@@ -446,10 +446,11 @@ file taken somewhere else.
 ### The run after a first backup downloads many Office files again
 
 After an Office file is downloaded for the first time, SharePoint can give it
-a new version tag without changing its content or its modified date. We have
-seen this on a tenant that uses sensitivity labels; Microsoft does not
-document it. It happened to a large share of the Office files within a day of
-their first download, and not again after the second.
+a new version tag without changing its modified date, and usually without
+changing its content. Microsoft does not document this; it is what we have
+seen on one tenant, across some 96,000 files. The tag moved in two steps,
+hours apart and both within about a day of the first download, and then
+stopped: no file was tagged again after the second step.
 
 The backup cannot tell such a file from a real edit without downloading it,
 so it downloads it again. Then it compares the two copies:
@@ -460,8 +461,10 @@ so it downloads it again. Then it compares the two copies:
   version. That includes the few files where only the embedded metadata
   differs.
 
-Expect the first run or two after a seed to download a large part of the
-library's Office files a second time, then settle down to real changes only.
+Expect the two or three runs after a seed to download a large part of the
+library's Office files again, then settle down to real changes only. A run
+that lands between the two steps sees each of them as a change, so a file
+can be downloaded three times in all.
 
 ### Files with a sensitivity label
 

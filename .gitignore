@@ -40,5 +40,6 @@ spbackup-task.xml
 # ── Miscellaneous ──────────────────────────────────────
 prod_backup_prog.zip
 logs/
+DFS02/
 # ── Deployment bundles ──────────────────────────────────────────────────
 spbackup-deploy*.zip
