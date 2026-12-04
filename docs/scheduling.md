@@ -39,6 +39,7 @@ Copy-Item backup-config.example.psd1 backup-config.psd1
 | `Library` | Document library name (`library` jobs) |
 | `List` | List name, if it is not in the URL (`list` jobs, optional) |
 | `Args` | Extra `spbackup.ps1` flags, e.g. `@('--raw-loop')` (optional) |
+| `Quiet` | `$true` leaves the job out of the report unless it fails; the report gives the number of such jobs and their total time (optional) |
 
 The config file holds no secrets and is ignored by git. The script checks it
 before running anything and stops with a message naming the bad setting.

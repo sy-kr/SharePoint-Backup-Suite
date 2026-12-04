@@ -23,7 +23,8 @@ function Read-BackupConfig {
     if (-not (Test-Path -LiteralPath $Path)) {
         throw "Config file not found: $Path`nRun Setup.ps1 (Windows), or copy backup-config.example.psd1 to backup-config.psd1 and edit it."
     }
-    $cfg = Import-PowerShellDataFile -LiteralPath $Path
+    # -SkipLimitCheck: without it a file with more than 500 settings (about 100 jobs) is refused.
+    $cfg = Import-PowerShellDataFile -LiteralPath $Path -SkipLimitCheck
 
     $unknown = @($cfg.Keys | Where-Object { $_ -notin 'BackupBase', 'RetainDays', 'Smtp', 'Jobs' })
     if ($unknown) { throw "Config: unknown setting(s): $($unknown -join ', ')" }
@@ -48,11 +49,12 @@ function Read-BackupConfig {
                 throw "Config: $name is missing $key."
             }
         }
-        $unknown = @($job.Keys | Where-Object { $_ -notin 'Label', 'Tool', 'Url', 'Out', 'Library', 'List', 'Args' })
+        $unknown = @($job.Keys | Where-Object { $_ -notin 'Label', 'Tool', 'Url', 'Out', 'Library', 'List', 'Args', 'Quiet' })
         if ($unknown) { throw "Config: $name has unknown setting(s): $($unknown -join ', ')" }
         if ($job.Tool -notin 'library', 'list', 'loop') {
             throw "Config: $name has Tool '$($job.Tool)'; expected library, list or loop."
         }
+        if ($null -ne $job['Quiet'] -and $job['Quiet'] -isnot [bool]) { throw "Config: $name has Quiet set to something other than `$true or `$false." }
         if ($job['Library'] -and $job.Tool -ne 'library') { throw "Config: $name sets Library, which only applies to Tool = 'library'." }
         if ($job['List'] -and $job.Tool -ne 'list')       { throw "Config: $name sets List, which only applies to Tool = 'list'." }
     }

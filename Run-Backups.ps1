@@ -341,6 +341,8 @@ foreach ($job in $Jobs) {
         Status     = $status
         ExitCode   = $exitCode
         Duration   = $durationStr
+        Elapsed    = $duration
+        Quiet      = [bool]$job['Quiet']
         Summary    = ''
         Changes    = $null
         StartTime  = $jobStart.ToString('HH:mm:ss')
@@ -391,13 +393,20 @@ if ($certNotice) {
 }
 $reportLines.Add("Overall:    $overallStatus")
 $reportLines.Add("Jobs:       $($results.Count) total, $successCount succeeded, $failCount failed")
+# A job marked Quiet in the config is listed only when it fails.
+[array]$listed = @($results | Where-Object { -not $_.Quiet -or $_.ExitCode -ne 0 })
+[array]$unlisted = @($results | Where-Object { $_ -notin $listed })
+if ($unlisted.Count -gt 0) {
+    $quietTime = Format-Duration ([timespan]::FromTicks(($unlisted | ForEach-Object { $_.Elapsed.Ticks } | Measure-Object -Sum).Sum))
+    $reportLines.Add("Not listed: $($unlisted.Count) quiet job(s) that succeeded, $quietTime in total")
+}
 $reportLines.Add("Total time: $totalTime")
 $reportLines.Add("Started:    $($runStart.ToString('dd-MM-yyyy HH:mm:ss'))")
 $reportLines.Add("Finished:   $($runEnd.ToString('dd-MM-yyyy HH:mm:ss'))")
 $reportLines.Add('')
 $reportLines.Add("-" * 60)
 
-foreach ($r in $results) {
+foreach ($r in $listed) {
     $icon = if ($r.ExitCode -eq 0) { '[OK]' } elseif ($r.ExitCode -eq 2) { '[!!]' } else { '[FAIL]' }
     $reportLines.Add('')
     $reportLines.Add("$icon $($r.Label)")
