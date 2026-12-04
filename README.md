@@ -146,7 +146,6 @@ Details, and what to arrange in advance, are in
 
 ## License
 
-[GNU Affero General Public License v3.0](LICENSE). You may use, modify and
-redistribute this software, including commercially, provided that modified
-versions you distribute or offer as a network service are released under the
-same licence.
+[MIT](LICENSE). You may use, modify and redistribute this software, including
+commercially, as long as the copyright notice stays with it. It comes with no
+warranty.
