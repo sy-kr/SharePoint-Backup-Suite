@@ -583,6 +583,29 @@ Test 'tools/Check-Jobs.ps1 finds each job''s library without listing any files' 
     Stop-FakeGraph $t.World
 }
 
+Test 'a job on the tenant''s root site resolves' {
+    $t = New-TestLibrary
+    foreach ($url in 'https://contoso.sharepoint.com', 'https://contoso.sharepoint.com/') {
+        Assert-Equal 'ROOT' (Resolve-SiteFromUrl -Url $url).id "site for $url"
+    }
+    Stop-FakeGraph $t.World
+}
+
+Test 'a SharePoint REST call retries a connection error, then fails with that error' {
+    function Get-SharePointToken { 'test-token' }
+    # A port nothing listens on: the connection is refused, so the error carries no HTTP response.
+    $listener = [System.Net.Sockets.TcpListener]::new([System.Net.IPAddress]::Loopback, 0)
+    $listener.Start(); $port = $listener.LocalEndpoint.Port; $listener.Stop()
+    $script:LogFilePath = Join-Path $script:TempRoot "sp-rest-$port.jsonl"
+    [void](New-Item -ItemType Directory -Path $script:TempRoot -Force)
+    try {
+        $message = try { $null = Invoke-SharePointRequest -Uri "http://127.0.0.1:$port/_api/web/title"; 'no error' } catch { $_.Exception.Message }
+        $retries = @(Get-Content -LiteralPath $script:LogFilePath | Where-Object { $_ -match '"event":"sp_throttle"' }).Count
+    } finally { $script:LogFilePath = $null }
+    Assert-Equal ($script:MAX_RETRIES - 1) $retries 'retries before giving up'
+    Assert-True ($message -ne 'no error' -and $message -notmatch "property 'Response'") "the connection error itself is reported: $message"
+}
+
 Test 'compacting the index keeps a file''s record when a failure was recorded after it' {
     $t = New-TestLibrary
     $index = Open-LibraryIndex -OutDir $t.Out

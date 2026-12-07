@@ -701,9 +701,11 @@ function Invoke-ListBackupCommand {
     $manifestJson = $manifest | ConvertTo-Json -Depth 20
     Write-AtomicFile -Path $manifestPath -Content $manifestJson
 
-    # 9) Update state
+    # 9) Update state.  When attachments failed, the list's modified time is not
+    # recorded, so the next run exports the list again and retries them instead
+    # of reporting it as unchanged.
     $state[$stateListKey] = @{
-        lastModifiedDateTime = $targetListLastMod
+        lastModifiedDateTime = ($attachmentFailures.Count -gt 0) ? $null : $targetListLastMod
         lastBackupTime       = (Get-Date).ToUniversalTime().ToString('o')
         itemCount            = $listItems.Count
         csvSha256            = Get-FileSHA256 -Path $csvPath

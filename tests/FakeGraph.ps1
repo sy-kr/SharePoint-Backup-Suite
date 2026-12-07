@@ -120,6 +120,8 @@ while ($World.Listener.IsListening) {
             $body = @{ value = @(if ($World.Subsites.ContainsKey($Matches[1])) { $World.Subsites[$Matches[1]] }) }
         } elseif ($path -match '/v1\.0/sites/[^/]+:/') {
             $body = @{ id = 'SITE'; displayName = 'Team'; name = 'Team'; webUrl = 'https://contoso.sharepoint.com/sites/Team' }
+        } elseif ($path -match '/v1\.0/sites/[^/:]+$') {
+            $body = @{ id = 'ROOT'; displayName = ''; name = ''; webUrl = 'https://contoso.sharepoint.com' }
         } elseif ($path -match '/v1\.0/sites/([^/]+)/drives$') {
             $body = if ($World.SiteDrives.ContainsKey($Matches[1])) { @{ value = @($World.SiteDrives[$Matches[1]]) } }
                     else { @{ value = @(@{ id = 'D'; name = 'Documents'; driveType = 'documentLibrary'; webUrl = 'https://contoso.sharepoint.com/sites/Team/Shared%20Documents' }) } }

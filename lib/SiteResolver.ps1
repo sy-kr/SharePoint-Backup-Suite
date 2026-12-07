@@ -22,7 +22,8 @@ function Resolve-SiteFromUrl {
     $parsed = [uri]$Url
     $hostname = $parsed.Host
     $script:SharePointHostname = $hostname   # store for SP REST API token scoping
-    $pathSegments = $parsed.AbsolutePath.TrimEnd('/') -split '/' | Where-Object { $_ -ne '' }
+    # @(): a root-site URL has no path segments, and .Count of nothing is an error in strict mode.
+    $pathSegments = @($parsed.AbsolutePath.TrimEnd('/') -split '/' | Where-Object { $_ -ne '' })
 
     # Find the /sites/<name> or /teams/<name> base index
     $siteBaseIdx = -1

@@ -374,15 +374,14 @@ function Invoke-SharePointRequest {
             Write-LogJsonl -Level 'DEBUG' -Event 'sp_request' -Url $Uri -Message 'OK'
             return $response
         } catch {
-            $statusCode = 0
-            try { $statusCode = [int]$_.Exception.Response.StatusCode } catch { }
+            $statusCode = Get-HttpStatusCode $_   # 0 for a connection error, which has no response
 
             if ($statusCode -eq 429 -or $statusCode -ge 500 -or $statusCode -eq 0) {
                 if ($attempt -ge $script:MAX_RETRIES) { throw }
                 $retryAfter = 2 * [math]::Pow(2, $attempt - 1)
                 # Network-level errors get a longer minimum backoff
                 if ($statusCode -eq 0 -and $retryAfter -lt 10) { $retryAfter = 10 }
-                $serverDelay = Get-RetryAfterSeconds $_.Exception.Response
+                $serverDelay = if ($statusCode) { Get-RetryAfterSeconds $_.Exception.Response } else { 0 }
                 if ($serverDelay -gt 0) { $retryAfter = $serverDelay }
                 $label = if ($statusCode -eq 0) { 'connection error' } else { "HTTP $statusCode" }
                 Write-LogJsonl -Level 'WARN' -Event 'sp_throttle' -Url $Uri -Message "$label — retrying in ${retryAfter}s (attempt $attempt)"
