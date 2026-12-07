@@ -562,6 +562,27 @@ Test 'tools/Run-Verify.ps1 checks every library in the config and queues what is
     Stop-FakeGraph $w
 }
 
+Test 'tools/Check-Jobs.ps1 finds each job''s library without listing any files' {
+    $t = New-TestLibrary
+    . (Join-Path (Split-Path -Parent $PSScriptRoot) 'tools' 'Check-Jobs.ps1')
+    $base = $t.Out
+    [void](New-Item -ItemType Directory -Path (Join-Path $base 'seeded'))
+    Set-Content -LiteralPath (Join-Path $base 'seeded' 'index.jsonl') -Value ''
+    $job = { param($Label, $Library, $Out) @{ Label = $Label; Tool = 'library'; Url = 'https://contoso.sharepoint.com/sites/Team'; Library = $Library; Out = $Out } }
+
+    $seeded = Test-LibraryJob -Job (& $job 'Seeded' 'Documents' 'seeded') -BackupBase $base
+    Assert-Equal 'OK    Seeded: /sites/Team/Shared Documents (has a backup)' $seeded.Text
+    $new = Test-LibraryJob -Job (& $job 'New' 'Documents' 'new') -BackupBase $base
+    Assert-True ($new.Ok -and $new.Text -match '\(first run\)$') "a library with no backup yet is found: $($new.Text)"
+    $wrong = Test-LibraryJob -Job (& $job 'Wrong' 'No such library' 'wrong') -BackupBase $base
+    Assert-True ($wrong.Ok -eq $false -and $wrong.Text -match "^FAIL  Wrong: .*'No such library'") "a wrong library name is reported: $($wrong.Text)"
+    $list = Test-LibraryJob -Job @{ Label = 'A list'; Tool = 'list'; Url = 'https://contoso.sharepoint.com/sites/Team'; Out = 'a-list' } -BackupBase $base
+    Assert-True ($null -eq $list.Ok -and $list.Text -match '^SKIP') 'a list job is not checked'
+
+    Assert-True (-not @($t.World.Requests | Where-Object { $_ -match 'delta|children|content' })) 'no file was listed or downloaded'
+    Stop-FakeGraph $t.World
+}
+
 Test 'compacting the index keeps a file''s record when a failure was recorded after it' {
     $t = New-TestLibrary
     $index = Open-LibraryIndex -OutDir $t.Out

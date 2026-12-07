@@ -55,5 +55,7 @@ is set.
 
 Run `pwsh ./Run-Backups.ps1` to see job output in the console, or add
 `-DryRun` to have every job list what it would back up without downloading
-anything. Scheduled runs pass `-Headless`, which writes only to log files. Reports and per-job logs go
+anything. A dry run lists every file of a library that has no backup yet;
+for a check that takes seconds per job, `pwsh ./tools/Check-Jobs.ps1` only
+confirms that each library job's site and library exist. Scheduled runs pass `-Headless`, which writes only to log files. Reports and per-job logs go
 to `<BackupBase>/orchestrator-logs/`.
